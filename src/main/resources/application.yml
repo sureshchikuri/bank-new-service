@@ -1,0 +1,17 @@
+spring:
+  application:
+    name: bank-new-service
+  datasource:
+    url: ${BANK_DB_URL:jdbc:mysql://localhost:3306/bank}
+    username: ${BANK_DB_USER:bank}
+    password: ${BANK_DB_PASSWORD}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+  flyway:
+    enabled: true
+server:
+  error:
+    include-message: never
+    include-stacktrace: never
