@@ -54,7 +54,8 @@ class MySqlFixedDepositApprovalConcurrencyTest {
         } finally {
             pool.shutdownNow();
             if(!pool.awaitTermination(30,TimeUnit.SECONDS)) throw new IllegalStateException("Approval workers did not terminate");
-            jdbc.update("DELETE FROM fixed_deposit_rate_bands WHERE rate_card_id IN (SELECT id FROM fixed_deposit_rate_cards WHERE policy_version IN (?,?) AND approval_status=\'DRAFT\')",version+"-0",version+"-1");
+            var drafts=jdbc.queryForList("SELECT id FROM fixed_deposit_rate_cards WHERE policy_version IN (?,?) AND approval_status='DRAFT'",Long.class,version+"-0",version+"-1");
+            for(long draft:drafts) jdbc.update("DELETE FROM fixed_deposit_rate_bands WHERE rate_card_id=?",draft);
             jdbc.update("DELETE FROM fixed_deposit_rate_cards WHERE policy_version IN (?,?) AND approval_status=\'DRAFT\'",version+"-0",version+"-1");
             jdbc.update("DELETE FROM bank_users WHERE email=? AND NOT EXISTS (SELECT 1 FROM fixed_deposit_rate_cards WHERE approved_by=bank_users.id)",email);
         }
