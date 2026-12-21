@@ -1,0 +1,1 @@
+ALTER TABLE bank_users ADD COLUMN failed_logins INT NOT NULL DEFAULT 0, ADD COLUMN locked_until TIMESTAMP(6) NULL;
