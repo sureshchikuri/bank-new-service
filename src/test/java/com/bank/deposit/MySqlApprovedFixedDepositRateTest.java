@@ -38,9 +38,14 @@ class MySqlApprovedFixedDepositRateTest {
                 assertEquals(new BigDecimal("4.1250"),quote.annualRate());
                 assertThrows(IllegalStateException.class,()->service.quote(principal,opening.plusDays(1),maturity.plusDays(1)));
                 assertThrows(IllegalStateException.class,()->service.quote(principal,opening,opening.plusDays(31)));
-                insert(c,band,card,20,40,new BigDecimal("5.0000"));
-                assertThrows(IllegalStateException.class,()->service.quote(principal,opening,maturity));
-                jdbc.update("DELETE FROM fixed_deposit_rate_bands WHERE rate_card_id=? AND minimum_days=20",card);
+                var rejected=assertThrows(SQLException.class,()->insert(c,band,card,20,40,new BigDecimal("5.0000")));
+                assertEquals("45000",rejected.getSQLState());
+                assertEquals(quote,service.quote(principal,opening,maturity));
+                long ambiguous=insert(c,"INSERT INTO fixed_deposit_rate_cards(policy_version,effective_from,effective_until_exclusive) VALUES (?,?,?)",UUID.randomUUID().toString(),opening.plusDays(5),opening.plusDays(6));
+                insert(c,band,ambiguous,7,30,new BigDecimal("4.1250"));
+                insert(c,band,ambiguous,20,40,new BigDecimal("5.0000"));
+                jdbc.update("UPDATE fixed_deposit_rate_cards SET approval_status='APPROVED',approved_by=?,approved_at=CURRENT_TIMESTAMP WHERE id=?",approver,ambiguous);
+                assertThrows(IllegalStateException.class,()->service.quote(principal,opening.plusDays(5),maturity.plusDays(5)));
                 insert(c,"INSERT INTO fixed_deposit_rate_cards(policy_version,effective_from,effective_until_exclusive,approval_status,approved_by,approved_at) VALUES (?,?,?,'APPROVED',?,CURRENT_TIMESTAMP)",UUID.randomUUID().toString(),opening,opening.plusDays(2),approver);
                 assertThrows(IllegalStateException.class,()->service.quote(principal,opening,maturity));
             } finally { c.rollback(); }
