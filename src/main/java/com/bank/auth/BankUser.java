@@ -19,6 +19,21 @@ public class BankUser {
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt = Instant.now();
 
+    @Column(name="failed_logins", nullable=false)
+    private int failedLogins;
+    @Column(name="locked_until")
+    private Instant lockedUntil;
+
+    boolean isLocked(Instant now) {
+        return lockedUntil != null && lockedUntil.isAfter(now);
+    }
+    void recordFailure(Instant now) {
+        if (isLocked(now)) return;
+        if (lockedUntil != null) clearFailures();
+        if (++failedLogins >= 5) lockedUntil = now.plusSeconds(900);
+    }
+    void clearFailures() { failedLogins = 0; lockedUntil = null; }
+
     protected BankUser() {}
     public BankUser(String email, String passwordHash) {
         this.email = email;
@@ -29,6 +44,6 @@ public class BankUser {
     public String getPasswordHash() { return passwordHash; }
     public String getRole() { return role; }
     public boolean isEnabled() { return enabled; }
-    void replacePasswordHash(String hash) { this.passwordHash = java.util.Objects.requireNonNull(hash); }
+    void replacePasswordHash(String hash) { this.passwordHash = java.util.Objects.requireNonNull(hash); clearFailures(); }
     public void activate() { enabled = true; }
 }
