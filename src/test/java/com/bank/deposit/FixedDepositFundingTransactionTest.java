@@ -34,6 +34,10 @@ class FixedDepositFundingTransactionTest {
     @Test void rejectsInvocationOutsideTransactionBeforeAccessingDatabase() {
         try (var context=new AnnotationConfigApplicationContext(Config.class)) {
             var service=context.getBean(FixedDepositFundingValidation.class);
+            // Spring invokes JdbcTemplate lifecycle methods during context startup.
+            // Verify only interactions caused by the funding invocation.
+            clearInvocations(context.getBean(JdbcTemplate.class),
+                context.getBean(ApprovedFixedDepositRateService.class));
             var opening=LocalDate.of(2090,1,1);
             assertThrows(IllegalTransactionStateException.class,
                 ()->service.lockAndValidate(1,2,new BigDecimal("1000.00"),opening,opening.plusDays(30)));
