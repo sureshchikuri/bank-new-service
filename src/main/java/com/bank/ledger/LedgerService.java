@@ -1,0 +1,67 @@
+package com.bank.ledger;
+
+import com.bank.account.*;
+import com.bank.customer.CustomerRepository;
+import jakarta.persistence.EntityManager;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.HexFormat;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
+
+@Service
+public class LedgerService {
+    private final BankAccountRepository accounts;
+    private final CustomerRepository customers;
+    private final TransactionRequestRepository requests;
+    private final LedgerEntryRepository entries;
+    private final EntityManager em;
+    public LedgerService(BankAccountRepository accounts,CustomerRepository customers,
+            TransactionRequestRepository requests,LedgerEntryRepository entries,EntityManager em){
+        this.accounts=accounts;this.customers=customers;this.requests=requests;this.entries=entries;this.em=em;
+    }
+    public enum Operation { DEPOSIT, WITHDRAW, TRANSFER }
+    public record Receipt(Long transactionId){}
+    private ResponseStatusException error(HttpStatus status){return new ResponseStatusException(status);}
+    private BankAccount lock(long id){return accounts.lockById(id).orElseThrow(()->error(HttpStatus.NOT_FOUND));}
+    private String hash(String value){
+        try{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));}
+        catch(java.security.NoSuchAlgorithmException e){throw new IllegalStateException(e);}
+    }
+    @Transactional
+    public Receipt execute(long userId,Operation operation,long accountId,Long destination,BigDecimal amount,String key){
+        if(operation==null || amount==null || amount.signum()<=0 || key==null || !key.matches("[A-Za-z0-9_-]{1,80}")
+            || accountId<=0 || (operation==Operation.TRANSFER ? destination==null || destination<=0 || destination==accountId : destination!=null))
+            throw error(HttpStatus.BAD_REQUEST);
+        try{amount=amount.setScale(2,RoundingMode.UNNECESSARY);}catch(ArithmeticException e){throw error(HttpStatus.BAD_REQUEST);}
+        if(amount.precision()>19) throw error(HttpStatus.BAD_REQUEST);
+        // Serialize requests for a principal before acquiring account locks.
+        if(em.createNativeQuery("SELECT id FROM bank_users WHERE id = :id FOR UPDATE").setParameter("id",userId).getResultList().isEmpty())
+            throw error(HttpStatus.FORBIDDEN);
+        String fingerprint=hash(operation+":"+accountId+":"+destination+":"+amount.toPlainString());
+        var prior=requests.findByUserIdAndKey(userId,key);
+        if(prior.isPresent()){
+            if(!prior.get().hash.equals(fingerprint)) throw error(HttpStatus.CONFLICT);
+            return new Receipt(prior.get().id);
+        }
+        var customer=customers.findByUserId(userId).orElseThrow(()->error(HttpStatus.NOT_FOUND));
+        BankAccount source;
+        BankAccount target=null;
+        if(destination!=null && destination<accountId){target=lock(destination);source=lock(accountId);}
+        else{source=lock(accountId);if(destination!=null)target=lock(destination);}
+        if(!source.getCustomerId().equals(customer.getId()))throw error(HttpStatus.NOT_FOUND);
+        // External cash credits require a trusted funding integration, not customer self-credit.
+        if(operation==Operation.DEPOSIT)throw error(HttpStatus.FORBIDDEN);
+        BigDecimal delta=amount.negate();
+        try{source.post(delta);if(target!=null)target.post(amount);}
+        catch(IllegalStateException|ArithmeticException e){throw error(HttpStatus.CONFLICT);}
+        var request=requests.saveAndFlush(new TransactionRequest(userId,key,fingerprint));
+        entries.save(new LedgerEntry(request.id,1,source.getId(),delta));
+        entries.save(new LedgerEntry(request.id,2,target==null?null:target.getId(),delta.negate()));
+        return new Receipt(request.id);
+    }
+}
