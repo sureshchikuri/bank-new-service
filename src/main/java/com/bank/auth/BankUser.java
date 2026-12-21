@@ -29,5 +29,6 @@ public class BankUser {
     public String getPasswordHash() { return passwordHash; }
     public String getRole() { return role; }
     public boolean isEnabled() { return enabled; }
+    void replacePasswordHash(String hash) { this.passwordHash = java.util.Objects.requireNonNull(hash); }
     public void activate() { enabled = true; }
 }
