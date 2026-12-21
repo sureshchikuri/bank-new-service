@@ -35,6 +35,8 @@ public class SecurityConfiguration {
                     "/api/auth/password/request", "/api/auth/password/reset").permitAll()
                 .requestMatchers("/api/customers/me").hasRole("CUSTOMER")
                 .requestMatchers("/api/admin/customers/*/kyc").hasRole("ADMIN")
+                .requestMatchers("/api/accounts", "/api/accounts/*").hasRole("CUSTOMER")
+                .requestMatchers("/api/admin/accounts/*/status").hasRole("ADMIN")
                 .anyRequest().denyAll())
             .build();
     }
