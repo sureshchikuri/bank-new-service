@@ -29,6 +29,8 @@ class ChequeMethodSecurityTest {
     @Autowired ChequeBounceService bounce;
     @Autowired JdbcTemplate jdbc;
     @Autowired LedgerService ledger;
+    @org.junit.jupiter.api.BeforeEach
+    void clearInitializationInteractions(){clearInvocations(jdbc,ledger);}
     @Test @WithMockUser(roles="CUSTOMER")
     void customerCannotPerformAdministratorChequeOperations(){
         assertThrows(AccessDeniedException.class,()->settlement.clear(1L,2L,BigDecimal.TEN));
