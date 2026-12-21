@@ -28,7 +28,9 @@ public class SecurityConfiguration {
             .logout(l -> l.disable())
             .oauth2ResourceServer(o -> o.jwt(j -> j.jwtAuthenticationConverter(converter)))
             .authorizeHttpRequests(a -> a
-                .requestMatchers(HttpMethod.POST, "/api/auth/register", "/api/auth/login").permitAll()
+                .requestMatchers(HttpMethod.POST, "/api/auth/register", "/api/auth/login",
+                    "/api/auth/activation/request", "/api/auth/activation/verify",
+                    "/api/auth/password/request", "/api/auth/password/reset").permitAll()
                 .anyRequest().denyAll())
             .build();
     }
