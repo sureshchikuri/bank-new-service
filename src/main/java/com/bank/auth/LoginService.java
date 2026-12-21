@@ -17,18 +17,24 @@ public class LoginService {
         this.users = users;
     }
 
-    @Transactional(readOnly = true)
+    @Transactional(noRollbackFor = BadCredentialsException.class)
     public Identity authenticate(String email, String password) {
         if (email == null || email.length() > 254 || password == null ||
                 password.getBytes(StandardCharsets.UTF_8).length > 72) {
             throw new BadCredentialsException("Invalid credentials");
         }
-        var user = users.findByEmail(email.strip().toLowerCase(Locale.ROOT));
+        var user = users.lockByEmail(email.strip().toLowerCase(Locale.ROOT));
         boolean matches = encoder.matches(password, user.map(BankUser::getPasswordHash).orElse(dummyHash));
-        if (!matches || user.isEmpty() || !user.get().isEnabled()) {
+        var now = java.time.Instant.now();
+        if (user.isEmpty() || !user.get().isEnabled() || user.get().isLocked(now)) {
             throw new BadCredentialsException("Invalid credentials");
         }
         var account = user.get();
+        if (!matches) {
+            account.recordFailure(now);
+            throw new BadCredentialsException("Invalid credentials");
+        }
+        account.clearFailures();
         return new Identity(account.getId(), account.getRole());
     }
 
