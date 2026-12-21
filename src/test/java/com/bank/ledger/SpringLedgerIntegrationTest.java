@@ -63,4 +63,44 @@ class SpringLedgerIntegrationTest {
         jdbc.update("INSERT INTO bank_accounts(customer_id,account_number,account_type,status,balance) VALUES (?,?,'SAVINGS',?,?)",customer,number,status,new BigDecimal(amount));
         return jdbc.queryForObject("SELECT id FROM bank_accounts WHERE account_number=?",Long.class,number);
     }
+
+    @Test void concurrentTransfersCannotOverdrawAndReplayIsSafe() throws Exception {
+        String email=UUID.randomUUID()+"@example.invalid";
+        jdbc.update("INSERT INTO bank_users(email,password_hash) VALUES (?,?)",email,"test");
+        long user=jdbc.queryForObject("SELECT id FROM bank_users WHERE email=?",Long.class,email);
+        var pool=java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            jdbc.update("INSERT INTO customers(user_id,full_name,date_of_birth,phone,address,pan_ciphertext,aadhaar_ciphertext) VALUES (?,'Test','1990-01-01','000','Test','test','test')",user);
+            long customer=jdbc.queryForObject("SELECT id FROM customers WHERE user_id=?",Long.class,user);
+            long source=account(customer,"ACTIVE","100.00");
+            long target=account(customer,"ACTIVE","0.00");
+            var start=new java.util.concurrent.CountDownLatch(1);
+            java.util.function.Function<String,java.util.concurrent.Callable<Long>> transfer=key->()->{
+                if(!start.await(10,java.util.concurrent.TimeUnit.SECONDS))throw new IllegalStateException("start timeout");
+                try{return service.execute(user,LedgerService.Operation.TRANSFER,source,target,new BigDecimal("80.00"),key).transactionId();}
+                catch(ResponseStatusException ex){assertEquals(409,ex.getStatusCode().value());return null;}
+            };
+            var first=pool.submit(transfer.apply("first"));
+            var second=pool.submit(transfer.apply("second"));
+            start.countDown();
+            Long a=first.get(30,java.util.concurrent.TimeUnit.SECONDS);
+            Long b=second.get(30,java.util.concurrent.TimeUnit.SECONDS);
+            assertTrue((a==null) != (b==null));
+            Long winner=a!=null?a:b;
+            assertEquals(winner,service.execute(user,LedgerService.Operation.TRANSFER,source,target,new BigDecimal("80.00"),a!=null?"first":"second").transactionId());
+            assertEquals(new BigDecimal("20.00"),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,source));
+            assertEquals(new BigDecimal("80.00"),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,target));
+            assertEquals(1L,jdbc.queryForObject("SELECT COUNT(*) FROM transaction_requests WHERE user_id=?",Long.class,user));
+            assertEquals(2L,jdbc.queryForObject("SELECT COUNT(*) FROM ledger_entries WHERE transaction_id=?",Long.class,winner));
+            assertEquals(0,jdbc.queryForObject("SELECT SUM(amount) FROM ledger_entries WHERE transaction_id=?",BigDecimal.class,winner).signum());
+        } finally {
+            pool.shutdownNow();
+            pool.awaitTermination(30,java.util.concurrent.TimeUnit.SECONDS);
+            jdbc.update("DELETE FROM ledger_entries WHERE transaction_id IN (SELECT id FROM transaction_requests WHERE user_id=?)",user);
+            jdbc.update("DELETE FROM transaction_requests WHERE user_id=?",user);
+            jdbc.update("DELETE FROM bank_accounts WHERE customer_id IN (SELECT id FROM customers WHERE user_id=?)",user);
+            jdbc.update("DELETE FROM customers WHERE user_id=?",user);
+            jdbc.update("DELETE FROM bank_users WHERE id=?",user);
+        }
+    }
 }
