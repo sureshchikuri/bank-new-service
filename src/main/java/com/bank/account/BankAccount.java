@@ -26,6 +26,14 @@ public class BankAccount {
     public Type getType(){return type;}
     public Status getStatus(){return status;}
     public BigDecimal getBalance(){return balance;}
+    public void post(BigDecimal amount){
+        if(status!=Status.ACTIVE || amount==null || amount.signum()==0)
+            throw new IllegalStateException("Posting unavailable");
+        BigDecimal next=balance.add(amount).setScale(2,java.math.RoundingMode.UNNECESSARY);
+        if(next.signum()<0 || next.precision()>19)
+            throw new IllegalStateException("Balance outside permitted range");
+        balance=next;
+    }
     void changeStatus(Status next){
         if(next==null || status==Status.CLOSED || (next==Status.CLOSED && balance.signum()!=0))
             throw new IllegalStateException("Invalid account status transition");
