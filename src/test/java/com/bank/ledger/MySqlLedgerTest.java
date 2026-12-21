@@ -92,4 +92,40 @@ class MySqlLedgerTest {
             try(var rs=p.executeQuery()){assertTrue(rs.next());return rs.getBigDecimal(1);}
         }
     }
+
+    @Test void concurrentDebitCannotOverdrawAccount() throws Exception {
+        long owner=user();
+        long customer;
+        try(var p=connection.prepareStatement("INSERT INTO customers(user_id,full_name,date_of_birth,phone,address,pan_ciphertext,aadhaar_ciphertext) VALUES (?,'Test','1990-01-01','000','Test','test','test')",Statement.RETURN_GENERATED_KEYS)){
+            p.setLong(1,owner);p.executeUpdate();
+            try(var keys=p.getGeneratedKeys()){assertTrue(keys.next());customer=keys.getLong(1);}
+        }
+        long account=account(customer,"100.00");
+        connection.commit();
+        var pool=java.util.concurrent.Executors.newFixedThreadPool(2);
+        var start=new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.Callable<Integer> debit=()->{
+            try(var c=DriverManager.getConnection(System.getenv("BANK_TEST_DB_URL"),System.getenv("BANK_TEST_DB_USER"),System.getenv("BANK_TEST_DB_PASSWORD"));
+                var p=c.prepareStatement("UPDATE bank_accounts SET balance=balance-80.00 WHERE id=? AND balance>=80.00")){
+                p.setLong(1,account);p.setQueryTimeout(10);
+                if(!start.await(10,java.util.concurrent.TimeUnit.SECONDS))throw new IllegalStateException("start timeout");
+                return p.executeUpdate();
+            }
+        };
+        try {
+            var first=pool.submit(debit);var second=pool.submit(debit);start.countDown();
+            assertEquals(1,first.get(15,java.util.concurrent.TimeUnit.SECONDS)+second.get(15,java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(new BigDecimal("20.00"),balance(account));
+        } finally {
+            pool.shutdownNow();
+            pool.awaitTermination(15,java.util.concurrent.TimeUnit.SECONDS);
+            connection.rollback();
+            try(var s=connection.createStatement()){
+                s.executeUpdate("DELETE FROM bank_accounts WHERE id="+account);
+                s.executeUpdate("DELETE FROM customers WHERE id="+customer);
+                s.executeUpdate("DELETE FROM bank_users WHERE id="+owner);
+            }
+            connection.commit();
+        }
+    }
 }
