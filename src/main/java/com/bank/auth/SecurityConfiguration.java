@@ -33,6 +33,8 @@ public class SecurityConfiguration {
                 .requestMatchers(HttpMethod.POST, "/api/auth/register", "/api/auth/login",
                     "/api/auth/activation/request", "/api/auth/activation/verify",
                     "/api/auth/password/request", "/api/auth/password/reset").permitAll()
+                .requestMatchers("/api/customers/me").hasRole("CUSTOMER")
+                .requestMatchers("/api/admin/customers/*/kyc").hasRole("ADMIN")
                 .anyRequest().denyAll())
             .build();
     }
