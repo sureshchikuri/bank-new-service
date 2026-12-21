@@ -37,6 +37,7 @@ public class SecurityConfiguration {
                 .requestMatchers("/api/admin/customers/*/kyc").hasRole("ADMIN")
                 .requestMatchers("/api/accounts", "/api/accounts/*").hasRole("CUSTOMER")
                 .requestMatchers("/api/admin/accounts/*/status").hasRole("ADMIN")
+                .requestMatchers(HttpMethod.POST,"/api/transactions/transfer").hasRole("CUSTOMER")
                 .anyRequest().denyAll())
             .build();
     }
