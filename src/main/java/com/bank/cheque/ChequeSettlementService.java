@@ -15,8 +15,11 @@ public class ChequeSettlementService {
     private final JdbcTemplate jdbc;
     private final LedgerService ledger;
     public ChequeSettlementService(JdbcTemplate jdbc,LedgerService ledger){this.jdbc=jdbc;this.ledger=ledger;}
+    private static class InsufficientFundsReturn extends ResponseStatusException {
+        InsufficientFundsReturn(){super(HttpStatus.CONFLICT,"Cheque returned: insufficient funds");}
+    }
     private record Cheque(long accountId,String status,Long transactionId,BigDecimal amount){}
-    @Transactional
+    @Transactional(noRollbackFor=InsufficientFundsReturn.class)
     @PreAuthorize("hasRole('ADMIN')")
     public LedgerService.Receipt clear(long adminId,long id,BigDecimal amount){
         if(amount==null || amount.signum()<=0)throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
@@ -33,6 +36,14 @@ public class ChequeSettlementService {
         if("CLEARED".equals(cheque.status()) && amount.compareTo(cheque.amount())==0)
             return new LedgerService.Receipt(cheque.transactionId());
         if(!"PRESENTED".equals(cheque.status()))throw new ResponseStatusException(HttpStatus.CONFLICT);
+        // Lock the account before classifying insufficient funds; do not classify frozen accounts as insufficient funds.
+        var balances=jdbc.query("SELECT balance FROM bank_accounts WHERE id=? AND status='ACTIVE' FOR UPDATE",
+            (rs,n)->rs.getBigDecimal(1),cheque.accountId());
+        if(!balances.isEmpty() && balances.getFirst().compareTo(amount)<0){
+            if(jdbc.update("UPDATE cheques SET status='BOUNCED',version=version+1 WHERE id=? AND status='PRESENTED'",id)!=1)
+                throw new IllegalStateException("Cheque return state changed");
+            throw new InsufficientFundsReturn();
+        }
         // A fresh internal key avoids collisions with client-supplied cash request keys.
         var receipt=ledger.cash(adminId,LedgerService.Operation.WITHDRAW,cheque.accountId(),amount,java.util.UUID.randomUUID().toString());
         if(jdbc.update("UPDATE cheques SET status='CLEARED',settlement_transaction_id=?,settlement_amount=?,version=version+1 WHERE id=? AND status='PRESENTED'",receipt.transactionId(),amount,id)!=1)
