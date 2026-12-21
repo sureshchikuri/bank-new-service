@@ -48,4 +48,48 @@ class MySqlLedgerTest {
             try(var rs=p.executeQuery()){assertTrue(rs.next());assertEquals(0,rs.getInt(1));}
         }
     }
+
+    @Test void rollbackRestoresBalancesAndRemovesBothPostings() throws SQLException {
+        long user=user();
+        long customer;
+        try(var p=connection.prepareStatement("INSERT INTO customers(user_id,full_name,date_of_birth,phone,address,pan_ciphertext,aadhaar_ciphertext) VALUES (?,'Test','1990-01-01','000','Test','test','test')",Statement.RETURN_GENERATED_KEYS)){
+            p.setLong(1,user);p.executeUpdate();
+            try(var keys=p.getGeneratedKeys()){assertTrue(keys.next());customer=keys.getLong(1);}
+        }
+        long source=account(customer,"100.00");
+        long target=account(customer,"0.00");
+        Savepoint before=connection.setSavepoint();
+        request(user,"transfer");
+        try(var p=connection.prepareStatement("UPDATE bank_accounts SET balance=balance+? WHERE id=?")){
+            p.setBigDecimal(1,new BigDecimal("-25.00"));p.setLong(2,source);assertEquals(1,p.executeUpdate());
+            p.setBigDecimal(1,new BigDecimal("25.00"));p.setLong(2,target);assertEquals(1,p.executeUpdate());
+        }
+        try(var p=connection.prepareStatement("INSERT INTO ledger_entries(transaction_id,posting_number,account_id,amount) SELECT id,?,?,? FROM transaction_requests WHERE user_id=? AND idempotency_key='transfer'")){
+            p.setInt(1,1);p.setLong(2,source);p.setBigDecimal(3,new BigDecimal("-25.00"));p.setLong(4,user);assertEquals(1,p.executeUpdate());
+            p.setInt(1,2);p.setLong(2,target);p.setBigDecimal(3,new BigDecimal("25.00"));assertEquals(1,p.executeUpdate());
+        }
+        connection.rollback(before);
+        assertEquals(new BigDecimal("100.00"),balance(source));
+        assertEquals(new BigDecimal("0.00"),balance(target));
+        try(var p=connection.prepareStatement("SELECT COUNT(*) FROM ledger_entries WHERE account_id IN (?,?)")){
+            p.setLong(1,source);p.setLong(2,target);
+            try(var rs=p.executeQuery()){assertTrue(rs.next());assertEquals(0,rs.getInt(1));}
+        }
+        try(var p=connection.prepareStatement("SELECT COUNT(*) FROM transaction_requests WHERE user_id=?")){
+            p.setLong(1,user);
+            try(var rs=p.executeQuery()){assertTrue(rs.next());assertEquals(0,rs.getInt(1));}
+        }
+    }
+    private long account(long customer,String amount) throws SQLException {
+        try(var p=connection.prepareStatement("INSERT INTO bank_accounts(customer_id,account_number,account_type,balance) VALUES (?,?,'SAVINGS',?)",Statement.RETURN_GENERATED_KEYS)){
+            p.setLong(1,customer);p.setString(2,UUID.randomUUID().toString().replace("-","").substring(0,12));p.setBigDecimal(3,new BigDecimal(amount));p.executeUpdate();
+            try(var keys=p.getGeneratedKeys()){assertTrue(keys.next());return keys.getLong(1);}
+        }
+    }
+    private BigDecimal balance(long account) throws SQLException {
+        try(var p=connection.prepareStatement("SELECT balance FROM bank_accounts WHERE id=?")){
+            p.setLong(1,account);
+            try(var rs=p.executeQuery()){assertTrue(rs.next());return rs.getBigDecimal(1);}
+        }
+    }
 }
