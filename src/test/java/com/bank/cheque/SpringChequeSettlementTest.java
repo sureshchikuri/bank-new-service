@@ -37,7 +37,7 @@ class SpringChequeSettlementTest {
     }
     @Autowired JdbcTemplate jdbc;
     @Autowired ChequeSettlementService service;
-    @Test void concurrentClearancePostsOnceAndInsufficientFundsLeaveChequePresented() throws Exception {
+    @Test void concurrentClearancePostsOnceAndInsufficientFundsBounceCheque() throws Exception {
         String email=UUID.randomUUID()+"@example.invalid";
         jdbc.update("INSERT INTO bank_users(email,password_hash,role) VALUES (?,?,'ADMIN')",email,"test");
         long user=jdbc.queryForObject("SELECT id FROM bank_users WHERE email=?",Long.class,email);
@@ -62,7 +62,7 @@ class SpringChequeSettlementTest {
             assertEquals(2L,jdbc.queryForObject("SELECT COUNT(*) FROM ledger_entries WHERE transaction_id=?",Long.class,tx));
             assertEquals(0,jdbc.queryForObject("SELECT SUM(amount) FROM ledger_entries WHERE transaction_id=?",BigDecimal.class,tx).signum());
             assertEquals(409,assertThrows(ResponseStatusException.class,()->service.clear(user,other,new BigDecimal("30.00"))).getStatusCode().value());
-            assertEquals("PRESENTED",jdbc.queryForObject("SELECT status FROM cheques WHERE id=?",String.class,other));
+            assertEquals("BOUNCED",jdbc.queryForObject("SELECT status FROM cheques WHERE id=?",String.class,other));
             assertEquals(new BigDecimal("20.00"),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,account));
             assertEquals(1L,jdbc.queryForObject("SELECT COUNT(*) FROM transaction_requests WHERE user_id=?",Long.class,user));
         }finally{
