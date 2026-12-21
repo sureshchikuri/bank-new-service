@@ -34,4 +34,6 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: maven
+      - name: Configure trigger creation in disposable CI database
+        run: docker exec ${{ job.services.mysql.id }} mysql -uroot -pci-root-only -e "SET GLOBAL log_bin_trust_function_creators = 1"
       - run: mvn --batch-mode --no-transfer-progress clean verify
