@@ -41,6 +41,9 @@ class MySqlFixedDepositFundingValidationTest {
                 jdbc.update("UPDATE fixed_deposit_rate_cards SET approval_status='APPROVED',approved_by=?,approved_at=CURRENT_TIMESTAMP WHERE id=?",admin,card);
                 assertEquals(404,assertThrows(ResponseStatusException.class,()->service.lockAndValidate(other,account,principal,opening,maturity)).getStatusCode().value());
                 assertEquals(409,assertThrows(ResponseStatusException.class,()->service.lockAndValidate(owner,account,new BigDecimal("1000.01"),opening,maturity)).getStatusCode().value());
+                jdbc.update("UPDATE bank_accounts SET status='FROZEN' WHERE id=?",account);
+                assertEquals(404,assertThrows(ResponseStatusException.class,()->service.lockAndValidate(owner,account,principal,opening,maturity)).getStatusCode().value());
+                jdbc.update("UPDATE bank_accounts SET status='ACTIVE' WHERE id=?",account);
                 var funding=service.lockAndValidate(owner,account,principal,opening,maturity);
                 assertEquals(account,funding.accountId());
                 assertEquals(principal,funding.availableBalance());
