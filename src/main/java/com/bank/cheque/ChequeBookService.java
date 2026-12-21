@@ -51,4 +51,21 @@ public class ChequeBookService {
         jdbc.update("UPDATE cheque_books SET status='ISSUED' WHERE id=?",bookId);
     }
     private record Book(long accountId,int leaves,String status){}
+
+    @Transactional
+    @PreAuthorize("hasRole('ADMIN')")
+    public void reject(long bookId){
+        int changed=jdbc.update("UPDATE cheque_books SET status='REJECTED' WHERE id=? AND status='REQUESTED'",bookId);
+        if(changed==0){
+            if(jdbc.queryForObject("SELECT COUNT(*) FROM cheque_books WHERE id=?",Long.class,bookId)==0)
+                throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+            throw new ResponseStatusException(HttpStatus.CONFLICT);
+        }
+    }
+    public record BookStatus(long id,long accountId,int leaves,String status){}
+    @Transactional(readOnly=true)
+    public java.util.List<BookStatus> list(long userId){
+        return jdbc.query("SELECT b.id,b.account_id,b.leaf_count,b.status FROM cheque_books b JOIN bank_accounts a ON a.id=b.account_id JOIN customers c ON c.id=a.customer_id WHERE c.user_id=? ORDER BY b.id DESC",
+            (rs,n)->new BookStatus(rs.getLong(1),rs.getLong(2),rs.getInt(3),rs.getString(4)),userId);
+    }
 }
