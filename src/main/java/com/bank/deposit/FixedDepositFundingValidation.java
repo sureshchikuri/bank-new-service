@@ -34,7 +34,7 @@ public class FixedDepositFundingValidation {
         var balances = jdbc.query("""
             SELECT a.balance FROM bank_accounts a
             JOIN customers c ON c.id = a.customer_id
-            WHERE a.id = ? AND c.user_id = ?
+            WHERE a.id = ? AND c.user_id = ? AND a.status = 'ACTIVE'
             FOR UPDATE
             """, (rs, n) -> rs.getBigDecimal(1), accountId, userId);
         if (balances.size() != 1) {
