@@ -28,4 +28,14 @@ public class ChequeBookController {
     public void issue(@PathVariable long bookId){
         books.issue(bookId);
     }
+
+    @PostMapping("/{bookId}/reject")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    @PreAuthorize("hasRole('ADMIN')")
+    public void reject(@PathVariable long bookId){books.reject(bookId);}
+    @GetMapping
+    @PreAuthorize("hasRole('CUSTOMER')")
+    public java.util.List<ChequeBookService.BookStatus> list(@AuthenticationPrincipal Jwt jwt){
+        return books.list(Long.parseLong(jwt.getSubject()));
+    }
 }
