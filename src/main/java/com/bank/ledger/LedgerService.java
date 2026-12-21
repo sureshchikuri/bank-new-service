@@ -34,6 +34,15 @@ public class LedgerService {
     }
     @Transactional
     public Receipt execute(long userId,Operation operation,long accountId,Long destination,BigDecimal amount,String key){
+        return executeInternal(userId,operation,accountId,destination,amount,key,false);
+    }
+    @Transactional
+    @org.springframework.security.access.prepost.PreAuthorize("hasRole('ADMIN')")
+    public Receipt cash(long userId,Operation operation,long accountId,BigDecimal amount,String key){
+        if(operation!=Operation.DEPOSIT && operation!=Operation.WITHDRAW) throw error(HttpStatus.BAD_REQUEST);
+        return executeInternal(userId,operation,accountId,null,amount,key,true);
+    }
+    private Receipt executeInternal(long userId,Operation operation,long accountId,Long destination,BigDecimal amount,String key,boolean teller){
         if(operation==null || amount==null || amount.signum()<=0 || key==null || !key.matches("[A-Za-z0-9_-]{1,80}")
             || accountId<=0 || (operation==Operation.TRANSFER ? destination==null || destination<=0 || destination==accountId : destination!=null))
             throw error(HttpStatus.BAD_REQUEST);
@@ -48,15 +57,15 @@ public class LedgerService {
             if(!prior.get().hash.equals(fingerprint)) throw error(HttpStatus.CONFLICT);
             return new Receipt(prior.get().id);
         }
-        var customer=customers.findByUserId(userId).orElseThrow(()->error(HttpStatus.NOT_FOUND));
+        var customer=teller?null:customers.findByUserId(userId).orElseThrow(()->error(HttpStatus.NOT_FOUND));
         BankAccount source;
         BankAccount target=null;
         if(destination!=null && destination<accountId){target=lock(destination);source=lock(accountId);}
         else{source=lock(accountId);if(destination!=null)target=lock(destination);}
-        if(!source.getCustomerId().equals(customer.getId()))throw error(HttpStatus.NOT_FOUND);
+        if(!teller && !source.getCustomerId().equals(customer.getId()))throw error(HttpStatus.NOT_FOUND);
         // External cash credits require a trusted funding integration, not customer self-credit.
-        if(operation==Operation.DEPOSIT)throw error(HttpStatus.FORBIDDEN);
-        BigDecimal delta=amount.negate();
+        if(!teller && operation!=Operation.TRANSFER)throw error(HttpStatus.FORBIDDEN);
+        BigDecimal delta=operation==Operation.DEPOSIT?amount:amount.negate();
         try{source.post(delta);if(target!=null)target.post(amount);}
         catch(IllegalStateException|ArithmeticException e){throw error(HttpStatus.CONFLICT);}
         var request=requests.saveAndFlush(new TransactionRequest(userId,key,fingerprint));
