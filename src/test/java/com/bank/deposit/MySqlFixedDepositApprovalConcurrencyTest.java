@@ -29,7 +29,8 @@ class MySqlFixedDepositApprovalConcurrencyTest {
         var service=new FixedDepositRateApprovalService(jdbc);
         String email=UUID.randomUUID()+"@example.invalid";
         String version=UUID.randomUUID().toString();
-        var start=LocalDate.of(2092,1,1);
+        // Unique future interval; committed approved fixtures are retained in the disposable test database.
+        var start=LocalDate.of(3000,1,1).plusDays(java.util.concurrent.ThreadLocalRandom.current().nextInt(100000)*20L);
         var pool=Executors.newFixedThreadPool(2);
         try {
             jdbc.update("INSERT INTO bank_users(email,password_hash,role) VALUES (?,?,'ADMIN')",email,"test");
@@ -53,9 +54,10 @@ class MySqlFixedDepositApprovalConcurrencyTest {
         } finally {
             pool.shutdownNow();
             if(!pool.awaitTermination(30,TimeUnit.SECONDS)) throw new IllegalStateException("Approval workers did not terminate");
-            jdbc.update("DELETE FROM fixed_deposit_rate_bands WHERE rate_card_id IN (SELECT id FROM fixed_deposit_rate_cards WHERE policy_version IN (?,?))",version+"-0",version+"-1");
-            jdbc.update("DELETE FROM fixed_deposit_rate_cards WHERE policy_version IN (?,?)",version+"-0",version+"-1");
-            jdbc.update("DELETE FROM bank_users WHERE email=?",email);
+            var drafts=jdbc.queryForList("SELECT id FROM fixed_deposit_rate_cards WHERE policy_version IN (?,?) AND approval_status='DRAFT'",Long.class,version+"-0",version+"-1");
+            for(long draft:drafts) jdbc.update("DELETE FROM fixed_deposit_rate_bands WHERE rate_card_id=?",draft);
+            jdbc.update("DELETE FROM fixed_deposit_rate_cards WHERE policy_version IN (?,?) AND approval_status=\'DRAFT\'",version+"-0",version+"-1");
+            jdbc.update("DELETE FROM bank_users WHERE email=? AND NOT EXISTS (SELECT 1 FROM fixed_deposit_rate_cards WHERE approved_by=bank_users.id)",email);
         }
     }
     private int approve(FixedDepositRateApprovalService service,TransactionTemplate tx,long admin,long card,CyclicBarrier gate)throws Exception {
