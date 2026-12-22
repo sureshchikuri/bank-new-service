@@ -1,0 +1,84 @@
+package com.bank;
+
+import java.util.UUID;
+import java.math.BigDecimal;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.mockito.ArgumentCaptor;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.mail.SimpleMailMessage;
+import org.springframework.mail.javamail.JavaMailSender;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.test.web.servlet.MockMvc;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+@EnabledIfEnvironmentVariable(named="BANK_TEST_DB_URL",matches="jdbc:mysql:.*")
+@SpringBootTest(classes=BankApplication.class, properties="management.health.mail.enabled=false")
+@AutoConfigureMockMvc
+class CoreBankingWorkflowTest {
+    @DynamicPropertySource static void properties(DynamicPropertyRegistry r){
+        r.add("spring.datasource.url",()->System.getenv("BANK_TEST_DB_URL"));
+        r.add("spring.datasource.username",()->System.getenv("BANK_TEST_DB_USER"));
+        r.add("spring.datasource.password",()->System.getenv("BANK_TEST_DB_PASSWORD"));
+        r.add("BANK_JWT_SECRET",()->java.util.Base64.getEncoder().encodeToString(new byte[32]));
+        r.add("BANK_KYC_KEY",()->java.util.Base64.getEncoder().encodeToString(new byte[32]));
+        r.add("BANK_MAIL_FROM",()->"bank@example.test");
+    }
+    @Autowired MockMvc mvc;
+    @Autowired ObjectMapper json;
+    @Autowired JdbcTemplate jdbc;
+    @MockitoBean JavaMailSender mail;
+    private static final String PASSWORD="test-password-123";
+    private String credentials(String email) throws Exception {
+        return json.writeValueAsString(java.util.Map.of("email",email,"password",PASSWORD));
+    }
+    private String login(String email) throws Exception {
+        return "Bearer "+json.readTree(mvc.perform(post("/api/auth/login").contentType("application/json").content(credentials(email)))
+            .andExpect(status().isOk()).andReturn().getResponse().getContentAsString()).get("accessToken").asText();
+    }
+    private long id(org.springframework.test.web.servlet.ResultActions result) throws Exception {
+        return json.readTree(result.andReturn().getResponse().getContentAsString()).get("id").asLong();
+    }
+    @Test void registrationActivationKycAndBalancedLedger() throws Exception {
+        String email=UUID.randomUUID()+"@example.test", adminEmail=UUID.randomUUID()+"@example.test";
+        mvc.perform(post("/api/auth/register").contentType("application/json").content(credentials(email))).andExpect(status().isAccepted());
+        mvc.perform(post("/api/auth/login").contentType("application/json").content(credentials(email))).andExpect(status().isUnauthorized());
+        mvc.perform(post("/api/auth/activation/request").contentType("application/json").content(json.writeValueAsString(java.util.Map.of("email",email)))).andExpect(status().isAccepted());
+        var message=ArgumentCaptor.forClass(SimpleMailMessage.class);
+        verify(mail).send(message.capture());
+        var matcher=java.util.regex.Pattern.compile("verification code is ([0-9]{8})").matcher(message.getValue().getText());
+        assertTrue(matcher.find());
+        mvc.perform(post("/api/auth/activation/verify").contentType("application/json").content(json.writeValueAsString(java.util.Map.of("email",email,"code",matcher.group(1))))).andExpect(status().isNoContent());
+        String customer=login(email);
+        jdbc.update("INSERT INTO bank_users(email,password_hash,role,enabled) VALUES (?,?,'ADMIN',true)",adminEmail,new BCryptPasswordEncoder(12).encode(PASSWORD));
+        String admin=login(adminEmail);
+        long profile=id(mvc.perform(post("/api/customers/me").header("Authorization",customer).contentType("application/json")
+            .content("{\"fullName\":\"Test Customer\",\"dateOfBirth\":\"1990-01-01\",\"phone\":\"9999999999\",\"address\":\"Test\",\"pan\":\"AAAAA0000A\",\"aadhaar\":\"200000000000\"}")).andExpect(status().isCreated()));
+        mvc.perform(post("/api/accounts").header("Authorization",customer).contentType("application/json").content("{\"type\":\"SAVINGS\"}")).andExpect(status().isForbidden());
+        mvc.perform(post("/api/admin/customers/"+profile+"/kyc").header("Authorization",admin).contentType("application/json").content("{\"decision\":\"VERIFIED\"}")).andExpect(status().isOk());
+        long a=id(mvc.perform(post("/api/accounts").header("Authorization",customer).contentType("application/json").content("{\"type\":\"SAVINGS\"}")).andExpect(status().isCreated()));
+        long b=id(mvc.perform(post("/api/accounts").header("Authorization",customer).contentType("application/json").content("{\"type\":\"CURRENT\"}")).andExpect(status().isCreated()));
+        String deposit="{\"accountId\":"+a+",\"amount\":1000}", withdraw="{\"accountId\":"+a+",\"amount\":100}";
+        String key=UUID.randomUUID().toString();
+        mvc.perform(post("/api/admin/cash/deposit").header("Authorization",customer).header("Idempotency-Key",key).contentType("application/json").content(deposit)).andExpect(status().isForbidden());
+        for(int i=0;i<2;i++)mvc.perform(post("/api/admin/cash/deposit").header("Authorization",admin).header("Idempotency-Key",key).contentType("application/json").content(deposit)).andExpect(status().isOk());
+        mvc.perform(post("/api/admin/cash/withdraw").header("Authorization",admin).header("Idempotency-Key",UUID.randomUUID().toString()).contentType("application/json").content(withdraw)).andExpect(status().isOk());
+        String transfer="{\"sourceAccountId\":"+a+",\"destinationAccountId\":"+b+",\"amount\":300}";
+        mvc.perform(post("/api/transactions/transfer").header("Authorization",customer).header("Idempotency-Key",UUID.randomUUID().toString()).contentType("application/json").content(transfer)).andExpect(status().isOk());
+        assertEquals(new BigDecimal("600.00"),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,a));
+        assertEquals(new BigDecimal("300.00"),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,b));
+        mvc.perform(get("/api/accounts/"+a+"/statement").header("Authorization",customer).param("from","2000-01-01T00:00:00Z").param("to","2199-01-01T00:00:00Z")).andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(3));
+        assertEquals(0L,jdbc.queryForObject("SELECT COUNT(*) FROM (SELECT transaction_id FROM ledger_entries WHERE transaction_id IN (SELECT transaction_id FROM ledger_entries WHERE account_id IN (?,?)) GROUP BY transaction_id HAVING SUM(amount)<>0 OR COUNT(*)<>2) x",Long.class,a,b));
+        // Committed fixtures intentionally remain in the disposable CI database.
+    }
+}
