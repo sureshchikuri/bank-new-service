@@ -4,4 +4,4 @@ Use Java 21 and Maven. Run mvn clean verify and supply the MySQL test environmen
 
 Only GET /actuator/health/liveness and /actuator/health/readiness are publicly authorized; details and components are hidden. Readiness includes database connectivity; liveness does not. Other actuator routes remain denied. Restrict probe access at the network boundary. Configure distributed gateway rate limits for multiple replicas.
 
-Business feature flags remain opt-in; enable only after policy approval and acceptance testing. This PR does not establish production readiness. Live TLS, SMTP, full startup, backup/restore, reconciliation, OpenAPI and deployment acceptance are outstanding.
+Business feature flags remain opt-in; enable only after policy approval and acceptance testing. This PR does not establish production readiness. CI has verified full startup, OpenAPI authorization, synthetic banking reconciliation, disposable backup/restore and packaged HTTPS using an ephemeral certificate. Production certificate trust, verified database TLS, live SMTP, production recovery and formal deployment acceptance remain outstanding.
