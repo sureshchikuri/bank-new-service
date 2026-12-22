@@ -23,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 @EnabledIfEnvironmentVariable(named="BANK_TEST_DB_URL",matches="jdbc:mysql:.*")
-@SpringBootTest(classes=BankApplication.class)
+@SpringBootTest(classes=BankApplication.class, properties="management.health.mail.enabled=false")
 @AutoConfigureMockMvc
 class CoreBankingWorkflowTest {
     @DynamicPropertySource static void properties(DynamicPropertyRegistry r){
