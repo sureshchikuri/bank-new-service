@@ -1,0 +1,85 @@
+package com.bank.card;
+import java.math.BigDecimal;
+import java.util.UUID;
+import java.util.concurrent.*;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
+import org.springframework.boot.autoconfigure.domain.EntityScan;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.*;
+import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.server.ResponseStatusException;
+import static org.junit.jupiter.api.Assertions.*;
+
+@EnabledIfEnvironmentVariable(named="BANK_TEST_DB_URL",matches="jdbc:mysql:.*")
+@SpringBootTest(classes=SpringCardIssuanceTest.Config.class,webEnvironment=SpringBootTest.WebEnvironment.NONE)
+class SpringCardIssuanceTest {
+    @Configuration @EnableAutoConfiguration @EntityScan(basePackages="com.bank.card")
+    @EnableJpaRepositories(basePackages="com.bank.card") @Import(CardIssuanceService.class)
+    static class Config {}
+    @DynamicPropertySource static void database(DynamicPropertyRegistry r){
+        r.add("spring.datasource.url",()->System.getenv("BANK_TEST_DB_URL"));
+        r.add("spring.datasource.username",()->System.getenv("BANK_TEST_DB_USER"));
+        r.add("spring.datasource.password",()->System.getenv("BANK_TEST_DB_PASSWORD"));
+    }
+    @Autowired JdbcTemplate jdbc;
+    @Autowired CardIssuanceService service;
+    @Autowired PlatformTransactionManager manager;
+    private long user(String role){
+        String email=UUID.randomUUID()+"@example.test";
+        jdbc.update("INSERT INTO bank_users(email,password_hash,role) VALUES (?,? ,?)",email,"test",role);
+        return jdbc.queryForObject("SELECT id FROM bank_users WHERE email=?",Long.class,email);
+    }
+    @Test void verifiesOwnershipRollbackAndConcurrentIssuance() throws Exception {
+        long admin=user("ADMIN"),owner=user("CUSTOMER"),other=user("CUSTOMER");
+        jdbc.update("INSERT INTO customers(user_id,full_name,date_of_birth,phone,address,pan_ciphertext,aadhaar_ciphertext,kyc_status) VALUES (?,'Test','1990-01-01','000','Test','test','test','VERIFIED')",owner);
+        long customer=jdbc.queryForObject("SELECT id FROM customers WHERE user_id=?",Long.class,owner);
+        String number=UUID.randomUUID().toString().replace("-","").substring(0,12);
+        jdbc.update("INSERT INTO bank_accounts(customer_id,account_number,account_type,status,balance) VALUES (?,?,'SAVINGS','ACTIVE',2000)",customer,number);
+        long account=jdbc.queryForObject("SELECT id FROM bank_accounts WHERE account_number=?",Long.class,number);
+        var pool=Executors.newFixedThreadPool(2);
+        var daily=new BigDecimal("5000.00");
+        var credit=BigDecimal.ZERO;
+        try {
+            assertEquals(403,assertThrows(ResponseStatusException.class,()->service.issue(owner,owner,account,Card.Type.DEBIT,daily,credit,"x")).getStatusCode().value());
+            assertEquals(404,assertThrows(ResponseStatusException.class,()->service.issue(admin,other,account,Card.Type.DEBIT,daily,credit,"x")).getStatusCode().value());
+            jdbc.update("UPDATE customers SET kyc_status='PENDING' WHERE id=?",customer);
+            assertEquals(409,assertThrows(ResponseStatusException.class,()->service.issue(admin,owner,account,Card.Type.DEBIT,daily,credit,"x")).getStatusCode().value());
+            jdbc.update("UPDATE customers SET kyc_status='VERIFIED' WHERE id=?",customer);
+            assertThrows(IllegalStateException.class,()->new TransactionTemplate(manager).executeWithoutResult(s->{
+                service.issue(admin,owner,account,Card.Type.DEBIT,daily,credit,"rollback");
+                throw new IllegalStateException("rollback");
+            }));
+            assertEquals(0L,jdbc.queryForObject("SELECT COUNT(*) FROM bank_cards WHERE account_id=?",Long.class,account));
+            var gate=new CyclicBarrier(2);
+            Callable<CardIssuanceService.Receipt> issue=()->{
+                gate.await(10,TimeUnit.SECONDS);
+                return service.issue(admin,owner,account,Card.Type.DEBIT,daily,credit,"same");
+            };
+            var first=pool.submit(issue);var second=pool.submit(issue);
+            var receipt=first.get(30,TimeUnit.SECONDS);
+            assertEquals(receipt,second.get(30,TimeUnit.SECONDS));
+            assertEquals(1L,jdbc.queryForObject("SELECT COUNT(*) FROM bank_cards WHERE account_id=?",Long.class,account));
+            assertEquals(1L,jdbc.queryForObject("SELECT COUNT(*) FROM card_issuance_requests WHERE admin_id=?",Long.class,admin));
+            assertEquals(409,assertThrows(ResponseStatusException.class,()->service.issue(admin,owner,account,Card.Type.DEBIT,daily,credit,"different")).getStatusCode().value());
+            assertEquals(409,assertThrows(ResponseStatusException.class,()->service.issue(admin,owner,account,Card.Type.DEBIT,daily.add(BigDecimal.ONE),credit,"same")).getStatusCode().value());
+            var creditCard=service.issue(admin,owner,account,Card.Type.CREDIT,daily,new BigDecimal("25000.00"),"credit");
+            assertNotEquals(receipt.id(),creditCard.id());
+            assertEquals("INACTIVE",jdbc.queryForObject("SELECT status FROM bank_cards WHERE id=?",String.class,creditCard.id()));
+        } finally {
+            pool.shutdownNow();pool.awaitTermination(30,TimeUnit.SECONDS);
+            jdbc.update("DELETE FROM card_issuance_requests WHERE admin_id=?",admin);
+            jdbc.update("DELETE FROM bank_cards WHERE account_id=?",account);
+            jdbc.update("DELETE FROM bank_accounts WHERE id=?",account);
+            jdbc.update("DELETE FROM customers WHERE id=?",customer);
+            jdbc.update("DELETE FROM bank_users WHERE id IN (?,?,?)",admin,owner,other);
+        }
+    }
+}
