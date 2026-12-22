@@ -26,6 +26,9 @@ public class CardPinService {
         if(rows.isEmpty())throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         return rows.getFirst();
     }
+    private void audit(long actor,long card,String action){
+        jdbc.update("INSERT INTO audit_events(actor_user_id,action_code,resource_type,resource_id) VALUES (?,?,'CARD',?)",actor,action,card);
+    }
     private void validate(String pin){
         if(pin==null || !pin.matches("[0-9]{4}"))throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid demo PIN format");
     }
@@ -41,6 +44,7 @@ public class CardPinService {
         if(!"INACTIVE".equals(row.status()) || row.hash()!=null)
             throw new ResponseStatusException(HttpStatus.CONFLICT,"Card not eligible for initial activation");
         jdbc.update("UPDATE bank_cards SET pin_hash=?,status='ACTIVE',failed_pin_attempts=0,version=version+1 WHERE id=?",encoder.encode(pin),card);
+        audit(user,card,"CARD_ACTIVATED");
     }
     // Return failures normally so the attempt counter commits; never throw for a wrong PIN.
     @Transactional
@@ -57,6 +61,7 @@ public class CardPinService {
         }
         int attempts=Math.min(3,row.attempts()+1);
         jdbc.update("UPDATE bank_cards SET failed_pin_attempts=?,status=?,version=version+1 WHERE id=?",attempts,attempts==3?"BLOCKED":"ACTIVE",card);
+        audit(user,card,attempts==3?"CARD_PIN_BLOCKED":"CARD_PIN_FAILED");
         return attempts==3?Result.BLOCKED:Result.INCORRECT;
     }
     @Transactional
@@ -65,6 +70,7 @@ public class CardPinService {
         if("BLOCKED".equals(row.status()))return;
         if(!"ACTIVE".equals(row.status()))throw new ResponseStatusException(HttpStatus.CONFLICT);
         jdbc.update("UPDATE bank_cards SET status='BLOCKED',version=version+1 WHERE id=?",card);
+        audit(user,card,"CARD_BLOCKED");
     }
 
     // Administrator authorizes reset; only the owner can choose the replacement PIN.
@@ -77,5 +83,6 @@ public class CardPinService {
         eligible(row);
         if(!"BLOCKED".equals(row.status()))throw new ResponseStatusException(HttpStatus.CONFLICT);
         jdbc.update("UPDATE bank_cards SET status='INACTIVE',pin_hash=NULL,failed_pin_attempts=0,version=version+1 WHERE id=?",card);
+        audit(admin,card,"CARD_RESET_AUTHORIZED");
     }
 }

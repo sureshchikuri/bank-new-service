@@ -89,6 +89,7 @@ class SpringLoanApplicationTest {
             assertNotNull(approved.policyId());
             assertEquals(admin,jdbc.queryForObject("SELECT decided_by FROM loans WHERE id=?",Long.class,id).longValue());
             assertEquals(approved,decisions.decide(admin,id,true,date.plusDays(1)));
+            assertEquals(1L,jdbc.queryForObject("SELECT COUNT(*) FROM audit_events WHERE actor_user_id=? AND action_code='LOAN_APPROVED' AND resource_id=?",Long.class,admin,id));
             assertEquals(409,assertThrows(ResponseStatusException.class,()->decisions.decide(admin,id,false,date)).getStatusCode().value());
             long rejected=applications.apply(user,account,Loan.Type.HOME,amount,120,"reject",date);
             assertEquals("REJECTED",decisions.decide(admin,rejected,false,date).status());
@@ -129,6 +130,7 @@ class SpringLoanApplicationTest {
             var paid=payout1.get(30,TimeUnit.SECONDS);
             assertEquals(paid,payout2.get(30,TimeUnit.SECONDS));
             assertEquals(paid,disbursements.disburse(admin,id,date.plusDays(1)));
+            assertEquals(1L,jdbc.queryForObject("SELECT COUNT(*) FROM audit_events e JOIN loans l ON l.id=e.resource_id AND l.disbursed_by=e.actor_user_id WHERE e.action_code='LOAN_DISBURSED' AND e.resource_type='LOAN' AND l.id=?",Long.class,id));
             assertEquals("ACTIVE",jdbc.queryForObject("SELECT status FROM loans WHERE id=?",String.class,id));
             assertEquals(new BigDecimal("102000.00"),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,account));
             assertEquals(120L,jdbc.queryForObject("SELECT COUNT(*) FROM loan_installments WHERE loan_id=?",Long.class,id));
