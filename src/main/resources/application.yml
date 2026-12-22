@@ -42,3 +42,9 @@ management:
       group:
         readiness:
           include: readinessState,db
+
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false
