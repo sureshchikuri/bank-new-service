@@ -98,6 +98,16 @@ class SpringCardIssuanceTest {
             pins.block(owner,creditCard.id());
             pins.block(owner,creditCard.id());
             assertEquals(CardPinService.Result.BLOCKED,pins.verify(owner,creditCard.id(),"5678"));
+            assertEquals(403,assertThrows(ResponseStatusException.class,()->pins.authorizeReset(owner,owner,receipt.id())).getStatusCode().value());
+            assertEquals(404,assertThrows(ResponseStatusException.class,()->pins.authorizeReset(admin,other,receipt.id())).getStatusCode().value());
+            pins.authorizeReset(admin,owner,receipt.id());
+            assertNull(jdbc.queryForObject("SELECT pin_hash FROM bank_cards WHERE id=?",String.class,receipt.id()));
+            assertEquals("INACTIVE",jdbc.queryForObject("SELECT status FROM bank_cards WHERE id=?",String.class,receipt.id()));
+            assertEquals(409,assertThrows(ResponseStatusException.class,()->pins.verify(owner,receipt.id(),"1234")).getStatusCode().value());
+            pins.activate(owner,receipt.id(),"4321");
+            assertEquals(CardPinService.Result.INCORRECT,pins.verify(owner,receipt.id(),"1234"));
+            assertEquals(CardPinService.Result.VERIFIED,pins.verify(owner,receipt.id(),"4321"));
+            assertEquals(409,assertThrows(ResponseStatusException.class,()->pins.authorizeReset(admin,owner,receipt.id())).getStatusCode().value());
         } finally {
             pool.shutdownNow();pool.awaitTermination(30,TimeUnit.SECONDS);
             jdbc.update("DELETE FROM card_issuance_requests WHERE admin_id=?",admin);
