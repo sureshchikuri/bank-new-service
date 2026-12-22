@@ -26,7 +26,7 @@ class SpringLoanApplicationTest {
     @Configuration @EnableAutoConfiguration
     @EntityScan(basePackages={"com.bank.loan","com.bank.account","com.bank.customer","com.bank.ledger"})
     @EnableJpaRepositories(basePackages={"com.bank.loan","com.bank.account","com.bank.customer","com.bank.ledger"})
-    @Import({ApprovedLoanPolicyService.class,LoanApplicationService.class,IdempotentLoanApplicationService.class,LoanDecisionService.class,LoanDisbursementService.class,com.bank.ledger.LedgerService.class})
+    @Import({ApprovedLoanPolicyService.class,LoanApplicationService.class,IdempotentLoanApplicationService.class,LoanDecisionService.class,LoanDisbursementService.class,LoanRepaymentService.class,com.bank.ledger.LedgerService.class})
     static class Config {}
     @DynamicPropertySource static void database(DynamicPropertyRegistry r){
         r.add("spring.datasource.url",()->System.getenv("BANK_TEST_DB_URL"));
@@ -38,6 +38,7 @@ class SpringLoanApplicationTest {
     @Autowired PlatformTransactionManager manager;
     @Autowired LoanDecisionService decisions;
     @Autowired LoanDisbursementService disbursements;
+    @Autowired LoanRepaymentService repayments;
     @Test void concurrentReplayAndRollback() throws Exception {
         long user=user("CUSTOMER"),other=user("CUSTOMER");
         var pool=Executors.newFixedThreadPool(2);
@@ -133,6 +134,20 @@ class SpringLoanApplicationTest {
             assertEquals(amount,jdbc.queryForObject("SELECT SUM(principal) FROM loan_installments WHERE loan_id=?",BigDecimal.class,id));
             assertEquals(2L,jdbc.queryForObject("SELECT COUNT(*) FROM ledger_entries WHERE transaction_id=?",Long.class,paid.transactionId()));
             assertEquals(1L,jdbc.queryForObject("SELECT COUNT(*) FROM transaction_requests WHERE user_id=?",Long.class,user));
+            assertEquals(404,assertThrows(ResponseStatusException.class,()->repayments.repay(other,id,1,date)).getStatusCode().value());
+            assertEquals(409,assertThrows(ResponseStatusException.class,()->repayments.repay(user,id,2,date)).getStatusCode().value());
+            assertThrows(IllegalStateException.class,()->tx.executeWithoutResult(s->{
+                repayments.repay(user,id,1,date);
+                throw new IllegalStateException("Simulated repayment rollback");
+            }));
+            assertEquals("PENDING",jdbc.queryForObject("SELECT status FROM loan_installments WHERE loan_id=? AND installment_number=1",String.class,id));
+            assertEquals(new BigDecimal("102000.00"),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,account));
+            var repayment=repayments.repay(user,id,1,date);
+            assertEquals(repayment,repayments.repay(user,id,1,date.plusDays(1)));
+            assertEquals(new BigDecimal("102000.00").subtract(repayment.amount()),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,account));
+            assertEquals("PAID",jdbc.queryForObject("SELECT status FROM loan_installments WHERE loan_id=? AND installment_number=1",String.class,id));
+            assertEquals(2L,jdbc.queryForObject("SELECT COUNT(*) FROM ledger_entries WHERE transaction_id=?",Long.class,repayment.transactionId()));
+            assertEquals(2L,jdbc.queryForObject("SELECT COUNT(*) FROM transaction_requests WHERE user_id=?",Long.class,user));
         } finally {
             pool.shutdownNow();
             if(!pool.awaitTermination(30,TimeUnit.SECONDS))throw new IllegalStateException("Application workers did not terminate");
