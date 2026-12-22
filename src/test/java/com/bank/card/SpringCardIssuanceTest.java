@@ -201,8 +201,37 @@ class SpringCardIssuanceTest {
             assertEquals(history.subList(2,4),queries.history(owner,creditCard.id(),date,date.plusDays(5),1,2));
             assertEquals(1,queries.history(owner,receipt.id(),date,date,0,20).size());
             assertEquals(400,assertThrows(ResponseStatusException.class,()->queries.history(owner,creditCard.id(),date,date,0,101)).getStatusCode().value());
+            var mixedGate=new CyclicBarrier(2);
+            var mixedRepay=pool.submit(()->{
+                mixedGate.await(10,TimeUnit.SECONDS);
+                return repayments.repay(owner,creditCard.id(),new BigDecimal("200"),"mixed-repay",date.plusDays(6));
+            });
+            var mixedBuy=pool.submit(()->{
+                mixedGate.await(10,TimeUnit.SECONDS);
+                try{
+                    creditPurchases.purchase(owner,creditCard.id(),new BigDecimal("200"),"mixed-buy","5678",date.plusDays(6));
+                    return true;
+                }catch(ResponseStatusException e){assertEquals(409,e.getStatusCode().value());return false;}
+            });
+            mixedRepay.get(30,TimeUnit.SECONDS);
+            boolean bought=mixedBuy.get(30,TimeUnit.SECONDS);
+            assertEquals(new BigDecimal(bought?"25000.00":"24800.00"),queries.details(owner,creditCard.id()).outstanding());
+            assertTrue(reconciliation.differences(creditCard.id()-1,100).stream().noneMatch(d->d.cardId()==creditCard.id()));
+            // Restore full credit utilization through a normal purchase if the racing purchase was declined.
+            if(!bought)creditPurchases.purchase(owner,creditCard.id(),new BigDecimal("200"),"mixed-retry","5678",date.plusDays(6));
+            var debitGate=new CyclicBarrier(2);
+            Callable<Integer> debitRace=()->{
+                debitGate.await(10,TimeUnit.SECONDS);
+                try{
+                    purchases.purchase(owner,receipt.id(),new BigDecimal("200"),UUID.randomUUID().toString(),"4321",date.plusDays(6));
+                    return 200;
+                }catch(ResponseStatusException e){return e.getStatusCode().value();}
+            };
+            var debit1=pool.submit(debitRace);var debit2=pool.submit(debitRace);
+            assertEquals(java.util.Set.of(200,409),java.util.Set.of(debit1.get(30,TimeUnit.SECONDS),debit2.get(30,TimeUnit.SECONDS)));
+            assertEquals(2L,jdbc.queryForObject("SELECT COUNT(*) FROM debit_card_purchases WHERE card_id=?",Long.class,receipt.id()));
             assertEquals(new BigDecimal("25000.00"),jdbc.queryForObject("SELECT outstanding FROM bank_cards WHERE id=?",BigDecimal.class,creditCard.id()));
-            assertEquals(new BigDecimal("500.00"),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,account));
+            assertEquals(new BigDecimal("100.00"),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,account));
         } finally {
             pool.shutdownNow();pool.awaitTermination(30,TimeUnit.SECONDS);
             // Committed append-only accounting fixtures remain in the disposable MySQL test database.
