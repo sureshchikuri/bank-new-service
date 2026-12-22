@@ -22,7 +22,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @SpringBootTest(classes=SpringCardIssuanceTest.Config.class,webEnvironment=SpringBootTest.WebEnvironment.NONE)
 class SpringCardIssuanceTest {
     @Configuration @EnableAutoConfiguration @EntityScan(basePackages="com.bank.card")
-    @EnableJpaRepositories(basePackages="com.bank.card") @Import(CardIssuanceService.class)
+    @EnableJpaRepositories(basePackages="com.bank.card") @Import({CardIssuanceService.class,CardPinService.class})
     static class Config {}
     @DynamicPropertySource static void database(DynamicPropertyRegistry r){
         r.add("spring.datasource.url",()->System.getenv("BANK_TEST_DB_URL"));
@@ -31,6 +31,7 @@ class SpringCardIssuanceTest {
     }
     @Autowired JdbcTemplate jdbc;
     @Autowired CardIssuanceService service;
+    @Autowired CardPinService pins;
     @Autowired PlatformTransactionManager manager;
     private long user(String role){
         String email=UUID.randomUUID()+"@example.test";
@@ -73,6 +74,30 @@ class SpringCardIssuanceTest {
             var creditCard=service.issue(admin,owner,account,Card.Type.CREDIT,daily,new BigDecimal("25000.00"),"credit");
             assertNotEquals(receipt.id(),creditCard.id());
             assertEquals("INACTIVE",jdbc.queryForObject("SELECT status FROM bank_cards WHERE id=?",String.class,creditCard.id()));
+            assertEquals(404,assertThrows(ResponseStatusException.class,()->pins.activate(other,receipt.id(),"1234")).getStatusCode().value());
+            pins.activate(owner,receipt.id(),"1234");
+            String hash=jdbc.queryForObject("SELECT pin_hash FROM bank_cards WHERE id=?",String.class,receipt.id());
+            assertNotEquals("1234",hash);
+            assertTrue(new org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder().matches("1234",hash));
+            assertEquals(409,assertThrows(ResponseStatusException.class,()->pins.activate(owner,receipt.id(),"5678")).getStatusCode().value());
+            assertEquals(CardPinService.Result.INCORRECT,pins.verify(owner,receipt.id(),"0000"));
+            assertEquals(CardPinService.Result.VERIFIED,pins.verify(owner,receipt.id(),"1234"));
+            assertEquals(0,jdbc.queryForObject("SELECT failed_pin_attempts FROM bank_cards WHERE id=?",Integer.class,receipt.id()));
+            assertEquals(CardPinService.Result.INCORRECT,pins.verify(owner,receipt.id(),"0000"));
+            var pinGate=new CyclicBarrier(2);
+            Callable<CardPinService.Result> wrong=()->{
+                pinGate.await(10,TimeUnit.SECONDS);
+                return pins.verify(owner,receipt.id(),"0000");
+            };
+            var wrong1=pool.submit(wrong);var wrong2=pool.submit(wrong);
+            assertEquals(java.util.Set.of(CardPinService.Result.INCORRECT,CardPinService.Result.BLOCKED),
+                java.util.Set.of(wrong1.get(30,TimeUnit.SECONDS),wrong2.get(30,TimeUnit.SECONDS)));
+            assertEquals(3,jdbc.queryForObject("SELECT failed_pin_attempts FROM bank_cards WHERE id=?",Integer.class,receipt.id()));
+            assertEquals(CardPinService.Result.BLOCKED,pins.verify(owner,receipt.id(),"1234"));
+            pins.activate(owner,creditCard.id(),"5678");
+            pins.block(owner,creditCard.id());
+            pins.block(owner,creditCard.id());
+            assertEquals(CardPinService.Result.BLOCKED,pins.verify(owner,creditCard.id(),"5678"));
         } finally {
             pool.shutdownNow();pool.awaitTermination(30,TimeUnit.SECONDS);
             jdbc.update("DELETE FROM card_issuance_requests WHERE admin_id=?",admin);
