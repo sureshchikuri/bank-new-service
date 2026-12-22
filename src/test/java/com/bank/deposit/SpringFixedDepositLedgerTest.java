@@ -74,6 +74,42 @@ class SpringFixedDepositLedgerTest {
             }
         }
     }
+    @Test void payoutPostsOnceAndRollsBackOnFailure(){
+        var tx=new TransactionTemplate(manager);
+        long user=user(),other=user();
+        try {
+            long account=account(user);
+            account(other);
+            var amount=new BigDecimal("1082.43");
+            assertThrows(IllegalTransactionStateException.class,()->ledger.payFixedDeposit(user,account,amount,"outside"));
+            assertEquals(404,assertThrows(ResponseStatusException.class,()->tx.execute(s->ledger.payFixedDeposit(other,account,amount,"foreign"))).getStatusCode().value());
+            assertEquals(403,assertThrows(ResponseStatusException.class,()->ledger.execute(user,LedgerService.Operation.DEPOSIT,account,null,amount,"cash")).getStatusCode().value());
+            var receipt=tx.execute(s->ledger.payFixedDeposit(user,account,amount,"payout"));
+            assertNotNull(receipt);
+            assertEquals(receipt,tx.execute(s->ledger.payFixedDeposit(user,account,amount,"payout")));
+            assertEquals(409,assertThrows(ResponseStatusException.class,()->tx.execute(s->ledger.fundFixedDeposit(user,account,amount,"payout"))).getStatusCode().value());
+            assertEquals(409,assertThrows(ResponseStatusException.class,()->tx.execute(s->ledger.payFixedDeposit(user,account,new BigDecimal("1082.44"),"payout"))).getStatusCode().value());
+            assertEquals(new BigDecimal("3082.43"),balance(account));
+            assertEquals(2L,jdbc.queryForObject("SELECT COUNT(*) FROM ledger_entries WHERE transaction_id=?",Long.class,receipt.transactionId()));
+            assertEquals(0,jdbc.queryForObject("SELECT SUM(amount) FROM ledger_entries WHERE transaction_id=?",BigDecimal.class,receipt.transactionId()).signum());
+            assertEquals(amount,jdbc.queryForObject("SELECT amount FROM ledger_entries WHERE transaction_id=? AND account_id=?",BigDecimal.class,receipt.transactionId(),account));
+            assertThrows(IllegalStateException.class,()->tx.executeWithoutResult(s->{
+                ledger.payFixedDeposit(user,account,amount,"rollback");
+                throw new IllegalStateException("Simulated settlement failure");
+            }));
+            assertEquals(new BigDecimal("3082.43"),balance(account));
+            assertEquals(1L,jdbc.queryForObject("SELECT COUNT(*) FROM transaction_requests WHERE user_id=?",Long.class,user));
+            assertEquals(2L,jdbc.queryForObject("SELECT COUNT(*) FROM ledger_entries WHERE transaction_id IN (SELECT id FROM transaction_requests WHERE user_id=?)",Long.class,user));
+        } finally {
+            for(long id:new long[]{user,other}){
+                jdbc.update("DELETE FROM ledger_entries WHERE transaction_id IN (SELECT id FROM transaction_requests WHERE user_id=?)",id);
+                jdbc.update("DELETE FROM transaction_requests WHERE user_id=?",id);
+                jdbc.update("DELETE FROM bank_accounts WHERE customer_id IN (SELECT id FROM customers WHERE user_id=?)",id);
+                jdbc.update("DELETE FROM customers WHERE user_id=?",id);
+                jdbc.update("DELETE FROM bank_users WHERE id=?",id);
+            }
+        }
+    }
     private BigDecimal balance(long account){
         return jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,account);
     }
