@@ -56,6 +56,7 @@ class SpringFixedDepositApprovedOpeningTest {
             assertThrows(IllegalStateException.class,()->opening.open(user,account,amount,30,"opening",date));
             jdbc.update("UPDATE fixed_deposit_rate_cards SET approval_status='APPROVED',approved_by=?,approved_at=CURRENT_TIMESTAMP WHERE id=?",admin,card);
             long id=opening.open(user,account,amount,30,"opening",date);
+            assertEquals(card,jdbc.queryForObject("SELECT rate_card_id FROM fixed_deposits WHERE id=?",Long.class,id).longValue());
             assertEquals(id,opening.open(user,account,amount,30,"opening",date.plusDays(1)));
             assertEquals(new BigDecimal("500.00"),balance(account));
             assertEquals(new BigDecimal("5.1250"),jdbc.queryForObject("SELECT annual_rate FROM fixed_deposits WHERE id=?",BigDecimal.class,id));
