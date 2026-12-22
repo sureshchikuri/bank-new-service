@@ -20,7 +20,7 @@ jobs:
           java-version: '21'
           cache: maven
       - name: Scan Maven dependencies using OSV
-        uses: google/osv-scanner-action/osv-scanner-action@v2.3.0
+        uses: google/osv-scanner-action/osv-scanner-action@v2.8.0
         with:
           scan-args: |-
             --recursive
