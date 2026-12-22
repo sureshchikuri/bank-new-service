@@ -115,7 +115,17 @@ class SpringLoanApplicationTest {
             assertEquals("APPROVED",jdbc.queryForObject("SELECT status FROM loans WHERE id=?",String.class,id));
             assertEquals(0L,jdbc.queryForObject("SELECT COUNT(*) FROM loan_installments WHERE loan_id=?",Long.class,id));
             assertEquals(new BigDecimal("2000.00"),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,account));
-            var paid=disbursements.disburse(admin,id,date);
+            var disbursementGate=new CyclicBarrier(2);
+            var payout1=pool.submit(()->{
+                disbursementGate.await(10,TimeUnit.SECONDS);
+                return disbursements.disburse(admin,id,date);
+            });
+            var payout2=pool.submit(()->{
+                disbursementGate.await(10,TimeUnit.SECONDS);
+                return disbursements.disburse(secondAdmin,id,date);
+            });
+            var paid=payout1.get(30,TimeUnit.SECONDS);
+            assertEquals(paid,payout2.get(30,TimeUnit.SECONDS));
             assertEquals(paid,disbursements.disburse(admin,id,date.plusDays(1)));
             assertEquals("ACTIVE",jdbc.queryForObject("SELECT status FROM loans WHERE id=?",String.class,id));
             assertEquals(new BigDecimal("102000.00"),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,account));
