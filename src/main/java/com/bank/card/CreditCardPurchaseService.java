@@ -55,6 +55,7 @@ public class CreditCardPurchaseService {
         jdbc.update("UPDATE bank_cards SET outstanding=outstanding+?,version=version+1 WHERE id=?",amount,card);
         jdbc.update("INSERT INTO credit_card_purchases(card_id,request_key,amount,business_date) VALUES (?,?,?,?)",card,bytes,amount,date);
         long id=jdbc.queryForObject("SELECT id FROM credit_card_purchases WHERE card_id=? AND request_key=?",Long.class,card,bytes);
+        jdbc.update("INSERT INTO credit_card_accounting(purchase_id,amount) VALUES (?,?)",id,amount);
         return new Receipt(Status.PAID,id,amount,date);
     }
 }
