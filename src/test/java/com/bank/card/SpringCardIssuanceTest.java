@@ -157,6 +157,10 @@ class SpringCardIssuanceTest {
             var credit1=pool.submit(creditBuy);var credit2=pool.submit(creditBuy);
             var creditPaid=credit1.get(30,TimeUnit.SECONDS);
             assertEquals(creditPaid,credit2.get(30,TimeUnit.SECONDS));
+            assertEquals(1L,jdbc.queryForObject("SELECT COUNT(*) FROM audit_events WHERE actor_user_id=? AND action_code='CREDIT_PURCHASE' AND resource_id=?",Long.class,owner,creditPaid.purchaseId()));
+            assertEquals(1L,jdbc.queryForObject("SELECT COUNT(*) FROM audit_events WHERE actor_user_id=? AND action_code='CARD_PIN_BLOCKED' AND resource_id=?",Long.class,owner,receipt.id()));
+            assertEquals(1L,jdbc.queryForObject("SELECT COUNT(*) FROM audit_events WHERE actor_user_id=? AND action_code='CARD_RESET_AUTHORIZED' AND resource_id=?",Long.class,admin,receipt.id()));
+            assertEquals(2L,jdbc.queryForObject("SELECT COUNT(*) FROM audit_events WHERE actor_user_id=? AND action_code='CARD_ACTIVATED' AND resource_id=?",Long.class,owner,receipt.id()));
             assertEquals(CreditCardPurchaseService.Status.PAID,creditPaid.status());
             assertEquals(409,assertThrows(ResponseStatusException.class,()->creditPurchases.purchase(owner,creditCard.id(),BigDecimal.ONE,"daily-credit","5678",date)).getStatusCode().value());
             for(int day=1;day<=4;day++)creditPurchases.purchase(owner,creditCard.id(),new BigDecimal("5000"),"credit-"+day,"5678",date.plusDays(day));
