@@ -48,6 +48,7 @@ public class CreditCardRepaymentService {
         var posting=ledger.repayCreditCard(user,row.account(),amount,UUID.randomUUID().toString());
         jdbc.update("UPDATE bank_cards SET outstanding=outstanding-?,version=version+1 WHERE id=?",amount,card);
         jdbc.update("INSERT INTO credit_card_repayments(card_id,request_key,amount,business_date,transaction_id) VALUES (?,?,?,?,?)",card,bytes,amount,date,posting.transactionId());
+        jdbc.update("INSERT INTO credit_card_accounting(repayment_id,amount) SELECT id,-amount FROM credit_card_repayments WHERE transaction_id=?",posting.transactionId());
         return new Receipt(posting.transactionId(),amount,date);
     }
 }
