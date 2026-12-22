@@ -3,18 +3,25 @@ on:
   workflow_dispatch:
   schedule:
     - cron: '30 3 * * 1'
+  push:
+    branches: [main]
+    paths:
+      - pom.xml
+      - .github/workflows/dependency-security.yml
+      - scripts/check-resolved-dependencies.py
   pull_request:
     paths:
       - pom.xml
       - .github/workflows/dependency-security.yml
+      - scripts/check-resolved-dependencies.py
 permissions:
   contents: read
 jobs:
   scan:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
