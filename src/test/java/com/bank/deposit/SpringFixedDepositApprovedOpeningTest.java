@@ -25,7 +25,7 @@ class SpringFixedDepositApprovedOpeningTest {
     @EnableAutoConfiguration
     @EntityScan(basePackages={"com.bank.account","com.bank.customer","com.bank.ledger"})
     @EnableJpaRepositories(basePackages={"com.bank.account","com.bank.customer","com.bank.ledger"})
-    @Import({LedgerService.class,FixedDepositOpeningService.class,FixedDepositOpeningRequests.class,FixedDepositFundingValidation.class,ApprovedFixedDepositRateService.class,FixedDepositMaturityService.class})
+    @Import({LedgerService.class,FixedDepositOpeningService.class,FixedDepositOpeningRequests.class,FixedDepositFundingValidation.class,ApprovedFixedDepositRateService.class,FixedDepositMaturityService.class,ApprovedFixedDepositPrematurePolicy.class,FixedDepositPrematureClosureService.class})
     static class Config {}
     @DynamicPropertySource static void database(DynamicPropertyRegistry r){
         r.add("spring.datasource.url",()->System.getenv("BANK_TEST_DB_URL"));
@@ -186,6 +186,63 @@ class SpringFixedDepositApprovedOpeningTest {
             assertEquals(2L,jdbc.queryForObject("SELECT COUNT(*) FROM ledger_entries WHERE transaction_id=?",Long.class,receipt.transactionId()));
             assertEquals(0,jdbc.queryForObject("SELECT SUM(amount) FROM ledger_entries WHERE transaction_id=?",BigDecimal.class,receipt.transactionId()).signum());
         } finally {
+            for(long id:new long[]{user,other}){
+                jdbc.update("DELETE FROM fixed_deposit_opening_requests WHERE user_id=?",id);
+                jdbc.update("DELETE FROM fixed_deposits WHERE account_id IN (SELECT a.id FROM bank_accounts a JOIN customers c ON a.customer_id=c.id WHERE c.user_id=?)",id);
+                jdbc.update("DELETE FROM ledger_entries WHERE transaction_id IN (SELECT id FROM transaction_requests WHERE user_id=?)",id);
+                jdbc.update("DELETE FROM transaction_requests WHERE user_id=?",id);
+                jdbc.update("DELETE FROM bank_accounts WHERE customer_id IN (SELECT id FROM customers WHERE user_id=?)",id);
+                jdbc.update("DELETE FROM customers WHERE user_id=?",id);
+                jdbc.update("DELETE FROM bank_users WHERE id=?",id);
+            }
+        }
+    }
+    @Autowired FixedDepositPrematureClosureService premature;
+    @Test void prematureClosureUsesApprovedTermsAndCannotPayTwice() throws Exception {
+        long user=user(),other=user();
+        var pool=java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            long account=account(user);
+            account(other);
+            var date=java.time.LocalDate.of(2201,1,1);
+            String email=UUID.randomUUID()+"@example.invalid",version=UUID.randomUUID().toString();
+            jdbc.update("INSERT INTO bank_users(email,password_hash,role) VALUES (?,?,'ADMIN')",email,"test");
+            long admin=jdbc.queryForObject("SELECT id FROM bank_users WHERE email=?",Long.class,email);
+            jdbc.update("INSERT INTO fixed_deposit_rate_cards(policy_version,effective_from,effective_until_exclusive,premature_penalty_points) VALUES (?,?,?,1.0000)",version,date,date.plusDays(1));
+            long card=jdbc.queryForObject("SELECT id FROM fixed_deposit_rate_cards WHERE policy_version=?",Long.class,version);
+            jdbc.update("INSERT INTO fixed_deposit_rate_bands(rate_card_id,minimum_days,maximum_days,annual_rate) VALUES (?,7,365,5.0000),(?,366,730,8.0000)",card,card);
+            jdbc.update("UPDATE fixed_deposit_rate_cards SET approval_status='APPROVED',approved_by=?,approved_at=CURRENT_TIMESTAMP WHERE id=?",admin,card);
+            long id=opening.open(user,account,new BigDecimal("1000.00"),730,"early",date);
+            var closure=date.plusYears(1);
+            assertEquals(404,assertThrows(ResponseStatusException.class,()->premature.close(other,id,closure)).getStatusCode().value());
+            assertEquals(409,assertThrows(ResponseStatusException.class,()->premature.close(user,id,date.plusDays(730))).getStatusCode().value());
+            var tx=new org.springframework.transaction.support.TransactionTemplate(manager);
+            assertThrows(IllegalStateException.class,()->tx.executeWithoutResult(s->{
+                premature.close(user,id,closure);
+                throw new IllegalStateException("Simulated closure rollback");
+            }));
+            assertEquals(new BigDecimal("1000.00"),balance(account));
+            assertEquals("ACTIVE",jdbc.queryForObject("SELECT status FROM fixed_deposits WHERE id=?",String.class,id));
+            var gate=new java.util.concurrent.CyclicBarrier(2);
+            java.util.concurrent.Callable<FixedDepositPrematureClosureService.Receipt> task=()->{
+                gate.await(10,java.util.concurrent.TimeUnit.SECONDS);
+                return premature.close(user,id,closure);
+            };
+            var first=pool.submit(task);
+            var second=pool.submit(task);
+            var receipt=first.get(30,java.util.concurrent.TimeUnit.SECONDS);
+            assertEquals(receipt,second.get(30,java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(new BigDecimal("1040.60"),receipt.amount());
+            assertEquals(new BigDecimal("2040.60"),balance(account));
+            assertEquals("CLOSED_EARLY",jdbc.queryForObject("SELECT status FROM fixed_deposits WHERE id=?",String.class,id));
+            assertEquals(409,assertThrows(ResponseStatusException.class,()->maturity.settle(user,id,date.plusDays(730))).getStatusCode().value());
+            assertEquals(2L,jdbc.queryForObject("SELECT COUNT(*) FROM transaction_requests WHERE user_id=?",Long.class,user));
+            assertEquals(2L,jdbc.queryForObject("SELECT COUNT(*) FROM ledger_entries WHERE transaction_id=?",Long.class,receipt.transactionId()));
+            assertEquals(0,jdbc.queryForObject("SELECT SUM(amount) FROM ledger_entries WHERE transaction_id=?",BigDecimal.class,receipt.transactionId()).signum());
+        } finally {
+            pool.shutdownNow();
+            if(!pool.awaitTermination(30,java.util.concurrent.TimeUnit.SECONDS))
+                throw new IllegalStateException("Closure workers did not terminate");
             for(long id:new long[]{user,other}){
                 jdbc.update("DELETE FROM fixed_deposit_opening_requests WHERE user_id=?",id);
                 jdbc.update("DELETE FROM fixed_deposits WHERE account_id IN (SELECT a.id FROM bank_accounts a JOIN customers c ON a.customer_id=c.id WHERE c.user_id=?)",id);
