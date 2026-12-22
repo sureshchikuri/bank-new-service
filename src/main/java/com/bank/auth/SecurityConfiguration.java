@@ -40,6 +40,44 @@ public class SecurityConfiguration {
                 .requestMatchers(HttpMethod.POST,"/api/transactions/transfer").hasRole("CUSTOMER")
                 .requestMatchers(HttpMethod.POST,"/api/admin/cash/deposit","/api/admin/cash/withdraw").hasRole("ADMIN")
                 .requestMatchers(HttpMethod.GET,"/api/accounts/*/statement").hasRole("CUSTOMER")
+                .requestMatchers(HttpMethod.POST,
+                    "/api/cheque-books/*/issue",
+                    "/api/cheque-books/*/reject",
+                    "/api/cheques/*/present",
+                    "/api/cheques/*/clear",
+                    "/api/cheques/*/bounce",
+                    "/api/admin/fixed-deposit-rate-cards/*/approve",
+                    "/api/admin/loans/*/approve",
+                    "/api/admin/loans/*/reject",
+                    "/api/admin/loans/*/disburse",
+                    "/api/admin/cards",
+                    "/api/admin/cards/*/authorize-reset",
+                    "/api/admin/fraud-alerts/*/review").hasRole("ADMIN")
+                .requestMatchers(HttpMethod.GET,
+                    "/api/admin/audit-events",
+                    "/api/admin/fraud-alerts",
+                    "/api/admin/reports/*").hasRole("ADMIN")
+                .requestMatchers(HttpMethod.GET,
+                    "/api/cheque-books",
+                    "/api/cheques",
+                    "/api/fixed-deposits",
+                    "/api/fixed-deposits/*",
+                    "/api/loans/*",
+                    "/api/loans/*/installments",
+                    "/api/cards/*",
+                    "/api/cards/*/transactions").hasRole("CUSTOMER")
+                .requestMatchers(HttpMethod.POST,
+                    "/api/cheque-books",
+                    "/api/cheques/*/stop",
+                    "/api/fixed-deposits",
+                    "/api/fixed-deposits/*/premature-closure",
+                    "/api/loans",
+                    "/api/loans/*/installments/*/pay",
+                    "/api/cards/*/activate",
+                    "/api/cards/*/block",
+                    "/api/cards/*/debit-purchases",
+                    "/api/cards/*/credit-purchases",
+                    "/api/cards/*/credit-repayments").hasRole("CUSTOMER")
                 .anyRequest().denyAll())
             .build();
     }
