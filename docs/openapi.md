@@ -1,0 +1,3 @@
+# OpenAPI documentation
+
+Disabled by default. Enable springdoc.api-docs.enabled=true and springdoc.swagger-ui.enabled=true only in a controlled environment. GET /v3/api-docs requires an administrator bearer token. Swagger UI assets are also administrator-protected; a normal browser navigation cannot supply a bearer header, so use an authenticated API client to retrieve the JSON specification. Interactive browser authentication integration is not provided. Only enabled controllers appear in the generated specification. The full application startup test uses disposable MySQL and test-only keys; it does not test production TLS or all feature flags.
