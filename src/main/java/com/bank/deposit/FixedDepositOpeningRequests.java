@@ -33,7 +33,7 @@ public class FixedDepositOpeningRequests {
             INSERT INTO fixed_deposit_opening_requests(user_id,request_key,account_id,principal,tenure_days)
             SELECT ?,?,?,?,? FROM bank_accounts a JOIN customers c ON c.id=a.customer_id
             WHERE a.id=? AND c.user_id=?
-            ON DUPLICATE KEY UPDATE id=id
+            ON DUPLICATE KEY UPDATE id=fixed_deposit_opening_requests.id
             """, userId, bytes, accountId, principal, tenureDays, accountId, userId);
         var rows = jdbc.query("""
             SELECT id,account_id,principal,tenure_days,fixed_deposit_id
