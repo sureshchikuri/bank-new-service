@@ -39,9 +39,9 @@ public class FixedDepositOpeningService {
         var validated=funding.lockAndValidate(userId,accountId,principal,opening,maturity);
         var receipt=ledger.fundFixedDeposit(userId,accountId,principal,UUID.randomUUID().toString());
         if(jdbc.update("""
-            INSERT INTO fixed_deposits(account_id,principal,annual_rate,opened_on,matures_on,funding_transaction_id)
-            VALUES (?,?,?,?,?,?)
-            """,accountId,principal,validated.quote().annualRate(),opening,maturity,receipt.transactionId())!=1)
+            INSERT INTO fixed_deposits(account_id,principal,annual_rate,opened_on,matures_on,funding_transaction_id,rate_card_id)
+            VALUES (?,?,?,?,?,?,?)
+            """,accountId,principal,validated.quote().annualRate(),opening,maturity,receipt.transactionId(),validated.quote().rateCardId())!=1)
             throw new IllegalStateException("Fixed deposit creation failed");
         Long depositId=jdbc.queryForObject("SELECT id FROM fixed_deposits WHERE funding_transaction_id=?",
                 Long.class,receipt.transactionId());
