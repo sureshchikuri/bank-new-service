@@ -41,3 +41,5 @@ jobs:
         env:
           MYSQL_PWD: ci-root-only
         run: bash scripts/verify-mysql-recovery.sh ${{ job.services.mysql.id }}
+      - name: Verify packaged production HTTPS profile
+        run: bash scripts/verify-production-https.sh
