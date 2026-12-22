@@ -126,6 +126,26 @@ class CoreBankingWorkflowTest {
         mvc.perform(get("/api/loans/"+loan).header("Authorization",customer)).andExpect(status().isOk()).andExpect(jsonPath("$.status").value("CLOSED"));
         assertEquals(new BigDecimal("350.00"),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,a));
         assertEquals(0L,jdbc.queryForObject("SELECT COUNT(*) FROM (SELECT transaction_id FROM ledger_entries WHERE transaction_id IN (SELECT transaction_id FROM ledger_entries WHERE account_id IN (?,?)) GROUP BY transaction_id HAVING SUM(amount)<>0 OR COUNT(*)<>2) x",Long.class,a,b));
+
+        long book=json.readTree(mvc.perform(post("/api/cheque-books").header("Authorization",customer).contentType("application/json").content("{\"accountId\":"+a+",\"leaves\":4}")).andExpect(status().isCreated()).andReturn().getResponse().getContentAsString()).get("bookId").asLong();
+        assertTrue(book>0);
+        mvc.perform(post("/api/cheque-books/"+book+"/issue").header("Authorization",customer)).andExpect(status().isForbidden());
+        mvc.perform(post("/api/cheque-books/"+book+"/issue").header("Authorization",admin)).andExpect(status().isNoContent());
+        var leaves=jdbc.queryForList("SELECT id FROM cheques WHERE book_id=? ORDER BY id",Long.class,book);
+        assertEquals(4,leaves.size());
+        mvc.perform(get("/api/cheque-books").header("Authorization",customer)).andExpect(status().isOk()).andExpect(jsonPath("$[0].status").value("ISSUED"));
+        mvc.perform(get("/api/cheques").header("Authorization",customer)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(4));
+        long cleared=leaves.get(0), insufficient=leaves.get(1), returned=leaves.get(2), stopped=leaves.get(3);
+        for(long cheque:new long[]{cleared,insufficient,returned})mvc.perform(post("/api/cheques/"+cheque+"/present").header("Authorization",admin)).andExpect(status().isNoContent());
+        for(int i=0;i<2;i++)mvc.perform(post("/api/cheques/"+cleared+"/clear").header("Authorization",admin).contentType("application/json").content("{\"amount\":100}")).andExpect(status().isOk());
+        assertEquals(new BigDecimal("250.00"),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,a));
+        mvc.perform(post("/api/cheques/"+insufficient+"/clear").header("Authorization",admin).contentType("application/json").content("{\"amount\":251}")).andExpect(status().isConflict());
+        for(int i=0;i<2;i++)mvc.perform(post("/api/cheques/"+returned+"/bounce").header("Authorization",admin)).andExpect(status().isNoContent());
+        mvc.perform(post("/api/cheques/"+stopped+"/stop").header("Authorization",customer)).andExpect(status().isNoContent());
+        mvc.perform(post("/api/cheques/"+stopped+"/present").header("Authorization",admin)).andExpect(status().isConflict());
+        assertEquals(java.util.List.of("CLEARED","BOUNCED","BOUNCED","STOPPED"),jdbc.queryForList("SELECT status FROM cheques WHERE book_id=? ORDER BY id",String.class,book));
+        assertEquals(new BigDecimal("250.00"),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,a));
+        assertEquals(0L,jdbc.queryForObject("SELECT COUNT(*) FROM (SELECT transaction_id FROM ledger_entries WHERE transaction_id IN (SELECT transaction_id FROM ledger_entries WHERE account_id IN (?,?)) GROUP BY transaction_id HAVING SUM(amount)<>0 OR COUNT(*)<>2) x",Long.class,a,b));
         // Committed fixtures intentionally remain in the disposable CI database.
     }
 }
