@@ -23,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 @EnabledIfEnvironmentVariable(named="BANK_TEST_DB_URL",matches="jdbc:mysql:.*")
-@SpringBootTest(classes=BankApplication.class, properties={"management.health.mail.enabled=false","bank.card.issuance.enabled=true","bank.card.lifecycle.enabled=true","bank.card.debit-purchase.enabled=true","bank.card.credit.enabled=true","bank.card.query.enabled=true"})
+@SpringBootTest(classes=BankApplication.class, properties={"management.health.mail.enabled=false","bank.card.issuance.enabled=true","bank.card.lifecycle.enabled=true","bank.card.debit-purchase.enabled=true","bank.card.credit.enabled=true","bank.card.query.enabled=true","bank.fixed-deposit.premature-closure.enabled=true","bank.loan.application.enabled=true","bank.loan.decision.enabled=true","bank.loan.disbursement.enabled=true","bank.loan.repayment.enabled=true","bank.loan.query.enabled=true"})
 @AutoConfigureMockMvc
 class CoreBankingWorkflowTest {
     @DynamicPropertySource static void properties(DynamicPropertyRegistry r){
@@ -94,6 +94,36 @@ class CoreBankingWorkflowTest {
         String repayKey=UUID.randomUUID().toString();
         for(int i=0;i<2;i++)mvc.perform(post("/api/cards/"+credit+"/credit-repayments").header("Authorization",customer).header("Idempotency-Key",repayKey).contentType("application/json").content("{\"amount\":150}")).andExpect(status().isOk());
         mvc.perform(get("/api/cards/"+credit).header("Authorization",customer)).andExpect(status().isOk()).andExpect(jsonPath("$.outstanding").value(50)).andExpect(jsonPath("$.availableCredit").value(950)).andExpect(jsonPath("$.pinHash").doesNotExist());
+        assertEquals(new BigDecimal("350.00"),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,a));
+        assertEquals(0L,jdbc.queryForObject("SELECT COUNT(*) FROM (SELECT transaction_id FROM ledger_entries WHERE transaction_id IN (SELECT transaction_id FROM ledger_entries WHERE account_id IN (?,?)) GROUP BY transaction_id HAVING SUM(amount)<>0 OR COUNT(*)<>2) x",Long.class,a,b));
+
+        long adminId=jdbc.queryForObject("SELECT id FROM bank_users WHERE email=?",Long.class,adminEmail);
+        var today=java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata"));
+        String policy=UUID.randomUUID().toString();
+        jdbc.update("INSERT INTO loan_product_policies(policy_version,loan_type,minimum_principal,maximum_principal,minimum_months,maximum_months,annual_rate,effective_from,effective_until_exclusive) VALUES (?,'PERSONAL',1000,10000,1,2,0,?,?)",policy,today,today.plusDays(1));
+        jdbc.update("UPDATE loan_product_policies SET approval_status='APPROVED',approved_by=?,approved_at=CURRENT_TIMESTAMP WHERE policy_version=?",adminId,policy);
+        String application="{\"accountId\":"+a+",\"type\":\"PERSONAL\",\"principal\":2000,\"tenureMonths\":2}";
+        String loanKey=UUID.randomUUID().toString();
+        long loan=id(mvc.perform(post("/api/loans").header("Authorization",customer).header("Idempotency-Key",loanKey).contentType("application/json").content(application)).andExpect(status().isCreated()));
+        assertEquals(loan,id(mvc.perform(post("/api/loans").header("Authorization",customer).header("Idempotency-Key",loanKey).contentType("application/json").content(application)).andExpect(status().isCreated())));
+        mvc.perform(post("/api/admin/loans/"+loan+"/approve").header("Authorization",customer)).andExpect(status().isForbidden());
+        mvc.perform(post("/api/admin/loans/"+loan+"/approve").header("Authorization",admin)).andExpect(status().isOk());
+        for(int i=0;i<2;i++)mvc.perform(post("/api/admin/loans/"+loan+"/disburse").header("Authorization",admin)).andExpect(status().isOk());
+        assertEquals(new BigDecimal("2350.00"),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,a));
+        mvc.perform(get("/api/loans/"+loan+"/installments").header("Authorization",customer)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(2));
+        String fdPolicy=UUID.randomUUID().toString();
+        jdbc.update("INSERT INTO fixed_deposit_rate_cards(policy_version,effective_from,effective_until_exclusive,premature_penalty_points) VALUES (?,?,?,1.0000)",fdPolicy,today,today.plusDays(1));
+        long rateCard=jdbc.queryForObject("SELECT id FROM fixed_deposit_rate_cards WHERE policy_version=?",Long.class,fdPolicy);
+        jdbc.update("INSERT INTO fixed_deposit_rate_bands(rate_card_id,minimum_days,maximum_days,annual_rate) VALUES (?,7,365,5.0000)",rateCard);
+        jdbc.update("UPDATE fixed_deposit_rate_cards SET approval_status='APPROVED',approved_by=?,approved_at=CURRENT_TIMESTAMP WHERE id=?",adminId,rateCard);
+        String fdKey=UUID.randomUUID().toString(), fdRequest="{\"accountId\":"+a+",\"principal\":1000,\"tenureDays\":30}";
+        long fd=id(mvc.perform(post("/api/fixed-deposits").header("Authorization",customer).header("Idempotency-Key",fdKey).contentType("application/json").content(fdRequest)).andExpect(status().isCreated()));
+        assertEquals(fd,id(mvc.perform(post("/api/fixed-deposits").header("Authorization",customer).header("Idempotency-Key",fdKey).contentType("application/json").content(fdRequest)).andExpect(status().isCreated())));
+        assertEquals(new BigDecimal("1350.00"),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,a));
+        for(int i=0;i<2;i++)mvc.perform(post("/api/fixed-deposits/"+fd+"/premature-closure").header("Authorization",customer)).andExpect(status().isOk()).andExpect(jsonPath("$.amount").value(1000));
+        assertEquals("CLOSED_EARLY",jdbc.queryForObject("SELECT status FROM fixed_deposits WHERE id=?",String.class,fd));
+        for(int n=1;n<=2;n++)for(int i=0;i<2;i++)mvc.perform(post("/api/loans/"+loan+"/installments/"+n+"/pay").header("Authorization",customer)).andExpect(status().isOk());
+        mvc.perform(get("/api/loans/"+loan).header("Authorization",customer)).andExpect(status().isOk()).andExpect(jsonPath("$.status").value("CLOSED"));
         assertEquals(new BigDecimal("350.00"),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,a));
         assertEquals(0L,jdbc.queryForObject("SELECT COUNT(*) FROM (SELECT transaction_id FROM ledger_entries WHERE transaction_id IN (SELECT transaction_id FROM ledger_entries WHERE account_id IN (?,?)) GROUP BY transaction_id HAVING SUM(amount)<>0 OR COUNT(*)<>2) x",Long.class,a,b));
         // Committed fixtures intentionally remain in the disposable CI database.
