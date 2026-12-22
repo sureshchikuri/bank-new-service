@@ -1,0 +1,102 @@
+package com.bank.loan;
+
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.util.UUID;
+import java.util.concurrent.*;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
+import org.springframework.boot.autoconfigure.domain.EntityScan;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.*;
+import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.server.ResponseStatusException;
+import static org.junit.jupiter.api.Assertions.*;
+
+@EnabledIfEnvironmentVariable(named="BANK_TEST_DB_URL",matches="jdbc:mysql:.*")
+@SpringBootTest(classes=SpringLoanApplicationTest.Config.class,webEnvironment=SpringBootTest.WebEnvironment.NONE)
+class SpringLoanApplicationTest {
+    @Configuration @EnableAutoConfiguration
+    @EntityScan(basePackages="com.bank.loan")
+    @EnableJpaRepositories(basePackages="com.bank.loan")
+    @Import({ApprovedLoanPolicyService.class,LoanApplicationService.class,IdempotentLoanApplicationService.class})
+    static class Config {}
+    @DynamicPropertySource static void database(DynamicPropertyRegistry r){
+        r.add("spring.datasource.url",()->System.getenv("BANK_TEST_DB_URL"));
+        r.add("spring.datasource.username",()->System.getenv("BANK_TEST_DB_USER"));
+        r.add("spring.datasource.password",()->System.getenv("BANK_TEST_DB_PASSWORD"));
+    }
+    @Autowired JdbcTemplate jdbc;
+    @Autowired IdempotentLoanApplicationService applications;
+    @Autowired PlatformTransactionManager manager;
+    @Test void concurrentReplayAndRollback() throws Exception {
+        long user=user("CUSTOMER"),other=user("CUSTOMER");
+        var pool=Executors.newFixedThreadPool(2);
+        try {
+            long account=account(user),foreign=account(other);
+            var date=LocalDate.of(2197,1,1);
+            long admin=user("ADMIN");
+            String version=UUID.randomUUID().toString();
+            jdbc.update("""
+                INSERT INTO loan_product_policies(policy_version,loan_type,minimum_principal,maximum_principal,
+                minimum_months,maximum_months,annual_rate,effective_from,effective_until_exclusive)
+                VALUES (?,'HOME',10000,1000000,12,240,8.1250,?,?)
+                """,version,date,date.plusDays(1));
+            jdbc.update("UPDATE loan_product_policies SET approval_status='APPROVED',approved_by=?,approved_at=CURRENT_TIMESTAMP WHERE policy_version=?",admin,version);
+            var amount=new BigDecimal("100000.00");
+            assertEquals(404,assertThrows(ResponseStatusException.class,()->applications.apply(user,foreign,Loan.Type.HOME,amount,120,"foreign",date)).getStatusCode().value());
+            var tx=new TransactionTemplate(manager);
+            assertThrows(IllegalStateException.class,()->tx.executeWithoutResult(s->{
+                applications.apply(user,account,Loan.Type.HOME,amount,120,"retry",date);
+                throw new IllegalStateException("Simulated rollback");
+            }));
+            assertEquals(0L,jdbc.queryForObject("SELECT COUNT(*) FROM loans WHERE account_id=?",Long.class,account));
+            assertEquals(0L,jdbc.queryForObject("SELECT COUNT(*) FROM loan_application_requests WHERE user_id=?",Long.class,user));
+            var gate=new CyclicBarrier(2);
+            Callable<Long> task=()->{
+                gate.await(10,TimeUnit.SECONDS);
+                return applications.apply(user,account,Loan.Type.HOME,amount,120,"retry",date);
+            };
+            var first=pool.submit(task);var second=pool.submit(task);
+            long id=first.get(30,TimeUnit.SECONDS);
+            assertEquals(id,second.get(30,TimeUnit.SECONDS).longValue());
+            assertEquals(id,applications.apply(user,account,Loan.Type.HOME,amount,120,"retry",date.plusDays(1)));
+            assertEquals(409,assertThrows(ResponseStatusException.class,()->applications.apply(user,account,Loan.Type.HOME,amount,121,"retry",date)).getStatusCode().value());
+            assertEquals(1L,jdbc.queryForObject("SELECT COUNT(*) FROM loans WHERE account_id=?",Long.class,account));
+            assertEquals(1L,jdbc.queryForObject("SELECT COUNT(*) FROM loan_application_requests WHERE user_id=?",Long.class,user));
+            assertEquals("APPLIED",jdbc.queryForObject("SELECT status FROM loans WHERE id=?",String.class,id));
+            assertEquals(new BigDecimal("2000.00"),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,account));
+            assertEquals(0L,jdbc.queryForObject("SELECT COUNT(*) FROM transaction_requests WHERE user_id=?",Long.class,user));
+        } finally {
+            pool.shutdownNow();
+            if(!pool.awaitTermination(30,TimeUnit.SECONDS))throw new IllegalStateException("Application workers did not terminate");
+            for(long id:new long[]{user,other}){
+                jdbc.update("DELETE FROM loan_application_requests WHERE user_id=?",id);
+                jdbc.update("DELETE FROM loans WHERE account_id IN (SELECT a.id FROM bank_accounts a JOIN customers c ON a.customer_id=c.id WHERE c.user_id=?)",id);
+                jdbc.update("DELETE FROM bank_accounts WHERE customer_id IN (SELECT id FROM customers WHERE user_id=?)",id);
+                jdbc.update("DELETE FROM customers WHERE user_id=?",id);
+                jdbc.update("DELETE FROM bank_users WHERE id=?",id);
+            }
+            // Immutable approved policy and its approver remain in the disposable CI database.
+        }
+    }
+    private long user(String role){
+        String email=UUID.randomUUID()+"@example.invalid";
+        jdbc.update("INSERT INTO bank_users(email,password_hash,role) VALUES (?,?,?)",email,"test",role);
+        return jdbc.queryForObject("SELECT id FROM bank_users WHERE email=?",Long.class,email);
+    }
+    private long account(long user){
+        jdbc.update("INSERT INTO customers(user_id,full_name,date_of_birth,phone,address,pan_ciphertext,aadhaar_ciphertext) VALUES (?,'Test','1990-01-01','000','Test','test','test')",user);
+        long customer=jdbc.queryForObject("SELECT id FROM customers WHERE user_id=?",Long.class,user);
+        String number=UUID.randomUUID().toString().replace("-","").substring(0,12);
+        jdbc.update("INSERT INTO bank_accounts(customer_id,account_number,account_type,status,balance) VALUES (?,?,'SAVINGS','ACTIVE',2000.00)",customer,number);
+        return jdbc.queryForObject("SELECT id FROM bank_accounts WHERE account_number=?",Long.class,number);
+    }
+}
