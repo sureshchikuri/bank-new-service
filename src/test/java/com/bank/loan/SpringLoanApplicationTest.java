@@ -26,7 +26,7 @@ class SpringLoanApplicationTest {
     @Configuration @EnableAutoConfiguration
     @EntityScan(basePackages={"com.bank.loan","com.bank.account","com.bank.customer","com.bank.ledger"})
     @EnableJpaRepositories(basePackages={"com.bank.loan","com.bank.account","com.bank.customer","com.bank.ledger"})
-    @Import({ApprovedLoanPolicyService.class,LoanApplicationService.class,IdempotentLoanApplicationService.class,LoanDecisionService.class,LoanDisbursementService.class,LoanRepaymentService.class,com.bank.ledger.LedgerService.class})
+    @Import({ApprovedLoanPolicyService.class,LoanApplicationService.class,IdempotentLoanApplicationService.class,LoanDecisionService.class,LoanDisbursementService.class,LoanRepaymentService.class,LoanQueryService.class,com.bank.ledger.LedgerService.class})
     static class Config {}
     @DynamicPropertySource static void database(DynamicPropertyRegistry r){
         r.add("spring.datasource.url",()->System.getenv("BANK_TEST_DB_URL"));
@@ -39,6 +39,7 @@ class SpringLoanApplicationTest {
     @Autowired LoanDecisionService decisions;
     @Autowired LoanDisbursementService disbursements;
     @Autowired LoanRepaymentService repayments;
+    @Autowired LoanQueryService queries;
     @Test void concurrentReplayAndRollback() throws Exception {
         long user=user("CUSTOMER"),other=user("CUSTOMER");
         var pool=Executors.newFixedThreadPool(2);
@@ -179,6 +180,21 @@ class SpringLoanApplicationTest {
             assertEquals("CLOSED",jdbc.queryForObject("SELECT status FROM loans WHERE id=?",String.class,shortLoan));
             assertEquals(last,repayments.repay(user,shortLoan,2,date.plusMonths(3)));
             assertEquals(before,jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,account));
+            assertEquals(0,queries.details(user,shortLoan).outstandingPrincipal().signum());
+            assertEquals("CLOSED",queries.details(user,shortLoan).status());
+            assertEquals(2,queries.installments(user,shortLoan).size());
+            assertEquals(404,assertThrows(ResponseStatusException.class,()->queries.installments(other,shortLoan)).getStatusCode().value());
+            var overdue=new LoanOverdueScheduler(jdbc);
+            overdue.markOverdue(date.plusMonths(2));
+            assertEquals("PENDING",queries.installments(user,id).get(1).status());
+            overdue.markOverdue(date.plusMonths(2).plusDays(1));
+            assertEquals("OVERDUE",queries.installments(user,id).get(1).status());
+            assertEquals("PAID",queries.installments(user,id).getFirst().status());
+            assertEquals(0,overdue.markOverdue(date.plusMonths(2).plusDays(1)));
+            var second=repayments.repay(user,id,2,date.plusMonths(2).plusDays(1));
+            assertEquals("PAID",queries.installments(user,id).get(1).status());
+            assertEquals(second.transactionId(),queries.installments(user,id).get(1).transactionId().longValue());
+            assertEquals(0,jdbc.queryForObject("SELECT SUM(principal) FROM loan_installments WHERE loan_id=? AND status<>'PAID'",BigDecimal.class,id).compareTo(queries.details(user,id).outstandingPrincipal()));
         } finally {
             pool.shutdownNow();
             if(!pool.awaitTermination(30,TimeUnit.SECONDS))throw new IllegalStateException("Application workers did not terminate");
