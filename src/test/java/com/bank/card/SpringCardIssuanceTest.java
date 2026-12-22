@@ -22,7 +22,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @SpringBootTest(classes=SpringCardIssuanceTest.Config.class,webEnvironment=SpringBootTest.WebEnvironment.NONE)
 class SpringCardIssuanceTest {
     @Configuration @EnableAutoConfiguration @EntityScan(basePackages={"com.bank.card","com.bank.account","com.bank.customer","com.bank.ledger"})
-    @EnableJpaRepositories(basePackages={"com.bank.card","com.bank.account","com.bank.customer","com.bank.ledger"}) @Import({CardIssuanceService.class,CardPinService.class,DebitCardPurchaseService.class,CreditCardPurchaseService.class,CreditCardRepaymentService.class,com.bank.ledger.LedgerService.class})
+    @EnableJpaRepositories(basePackages={"com.bank.card","com.bank.account","com.bank.customer","com.bank.ledger"}) @Import({CardIssuanceService.class,CardPinService.class,DebitCardPurchaseService.class,CreditCardPurchaseService.class,CreditCardRepaymentService.class,CardQueryService.class,com.bank.ledger.LedgerService.class})
     static class Config {}
     @DynamicPropertySource static void database(DynamicPropertyRegistry r){
         r.add("spring.datasource.url",()->System.getenv("BANK_TEST_DB_URL"));
@@ -35,6 +35,7 @@ class SpringCardIssuanceTest {
     @Autowired DebitCardPurchaseService purchases;
     @Autowired CreditCardPurchaseService creditPurchases;
     @Autowired CreditCardRepaymentService repayments;
+    @Autowired CardQueryService queries;
     @Autowired PlatformTransactionManager manager;
     private long user(String role){
         String email=UUID.randomUUID()+"@example.test";
@@ -182,6 +183,16 @@ class SpringCardIssuanceTest {
             pins.authorizeReset(admin,owner,creditCard.id());
             pins.activate(owner,creditCard.id(),"5678");
             creditPurchases.purchase(owner,creditCard.id(),new BigDecimal("500"),"restored-credit","5678",date.plusDays(5));
+            assertEquals(new BigDecimal("0.00"),queries.details(owner,creditCard.id()).availableCredit());
+            assertEquals(404,assertThrows(ResponseStatusException.class,()->queries.details(other,creditCard.id())).getStatusCode().value());
+            assertEquals(404,assertThrows(ResponseStatusException.class,()->queries.history(other,creditCard.id(),date,date.plusDays(5),0,20)).getStatusCode().value());
+            var history=queries.history(owner,creditCard.id(),date,date.plusDays(5),0,20);
+            assertEquals(7,history.size());
+            assertEquals("CREDIT_PURCHASE",history.getFirst().type());
+            assertEquals(1,history.stream().filter(e->e.type().equals("CREDIT_REPAYMENT")).count());
+            assertEquals(history.subList(2,4),queries.history(owner,creditCard.id(),date,date.plusDays(5),1,2));
+            assertEquals(1,queries.history(owner,receipt.id(),date,date,0,20).size());
+            assertEquals(400,assertThrows(ResponseStatusException.class,()->queries.history(owner,creditCard.id(),date,date,0,101)).getStatusCode().value());
             assertEquals(new BigDecimal("25000.00"),jdbc.queryForObject("SELECT outstanding FROM bank_cards WHERE id=?",BigDecimal.class,creditCard.id()));
             assertEquals(new BigDecimal("500.00"),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,account));
         } finally {
