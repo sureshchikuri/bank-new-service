@@ -131,6 +131,8 @@ class SpringCardIssuanceTest {
             var buy1=pool.submit(buy);var buy2=pool.submit(buy);
             var paid=buy1.get(30,TimeUnit.SECONDS);
             assertEquals(paid,buy2.get(30,TimeUnit.SECONDS));
+            assertEquals(1L,jdbc.queryForObject("SELECT COUNT(*) FROM notification_outbox WHERE recipient_user_id=? AND event_type='LEDGER_POSTED' AND resource_id=? AND status='PENDING'",Long.class,owner,paid.transactionId()));
+            assertEquals(1L,jdbc.queryForObject("SELECT COUNT(*) FROM notification_outbox WHERE recipient_user_id=?",Long.class,owner));
             assertEquals(1L,jdbc.queryForObject("SELECT COUNT(*) FROM audit_events WHERE actor_user_id=? AND action_code='LEDGER_POSTED' AND resource_type='TRANSACTION' AND resource_id=?",Long.class,owner,paid.transactionId()));
             assertEquals(1L,jdbc.queryForObject("SELECT COUNT(*) FROM audit_events WHERE actor_user_id=? AND action_code='CARD_ISSUED' AND resource_type='CARD' AND resource_id=?",Long.class,admin,receipt.id()));
             assertEquals(1L,jdbc.queryForObject("SELECT COUNT(*) FROM audit_events WHERE actor_user_id=? AND action_code='LEDGER_POSTED'",Long.class,owner));
