@@ -84,6 +84,69 @@ class SpringFixedDepositApprovedOpeningTest {
             }
         }
     }
+    @Test void concurrentOpeningPreventsDuplicatesAndOverdraw() throws Exception {
+        long replayUser=user(), competingUser=user();
+        var pool=java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            long replayAccount=account(replayUser), competingAccount=account(competingUser);
+            var date=java.time.LocalDate.of(2199,1,1);
+            var amount=new BigDecimal("1500.00");
+            String adminEmail=UUID.randomUUID()+"@example.invalid";
+            jdbc.update("INSERT INTO bank_users(email,password_hash,role) VALUES (?,?,'ADMIN')",adminEmail,"test");
+            long admin=jdbc.queryForObject("SELECT id FROM bank_users WHERE email=?",Long.class,adminEmail);
+            String version=UUID.randomUUID().toString();
+            jdbc.update("INSERT INTO fixed_deposit_rate_cards(policy_version,effective_from,effective_until_exclusive) VALUES (?,?,?)",version,date,date.plusDays(1));
+            long card=jdbc.queryForObject("SELECT id FROM fixed_deposit_rate_cards WHERE policy_version=?",Long.class,version);
+            jdbc.update("INSERT INTO fixed_deposit_rate_bands(rate_card_id,minimum_days,maximum_days,annual_rate) VALUES (?,7,30,5.1250)",card);
+            jdbc.update("UPDATE fixed_deposit_rate_cards SET approval_status='APPROVED',approved_by=?,approved_at=CURRENT_TIMESTAMP WHERE id=?",admin,card);
+            var gate=new java.util.concurrent.CyclicBarrier(2);
+            java.util.concurrent.Callable<Long> replay=()->{
+                gate.await(10,java.util.concurrent.TimeUnit.SECONDS);
+                return opening.open(replayUser,replayAccount,amount,30,"same",date);
+            };
+            var first=pool.submit(replay);
+            var second=pool.submit(replay);
+            assertEquals(first.get(30,java.util.concurrent.TimeUnit.SECONDS),second.get(30,java.util.concurrent.TimeUnit.SECONDS));
+            var a=pool.submit(()->compete(competingUser,competingAccount,amount,date,"first",gate));
+            var b=pool.submit(()->compete(competingUser,competingAccount,amount,date,"second",gate));
+            var outcomes=java.util.List.of(a.get(30,java.util.concurrent.TimeUnit.SECONDS),b.get(30,java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(1,outcomes.stream().filter(x->x==201).count());
+            assertEquals(1,outcomes.stream().filter(x->x==409).count());
+            for(long id:new long[]{replayUser,competingUser}){
+                assertEquals(1L,jdbc.queryForObject("SELECT COUNT(*) FROM fixed_deposit_opening_requests WHERE user_id=? AND fixed_deposit_id IS NOT NULL",Long.class,id));
+                assertEquals(1L,jdbc.queryForObject("SELECT COUNT(*) FROM fixed_deposit_opening_requests WHERE user_id=?",Long.class,id));
+                assertEquals(1L,jdbc.queryForObject("SELECT COUNT(*) FROM transaction_requests WHERE user_id=?",Long.class,id));
+                assertEquals(2L,jdbc.queryForObject("SELECT COUNT(*) FROM ledger_entries WHERE transaction_id IN (SELECT id FROM transaction_requests WHERE user_id=?)",Long.class,id));
+            }
+            for(long account:new long[]{replayAccount,competingAccount}){
+                assertEquals(new BigDecimal("500.00"),balance(account));
+                assertEquals(1L,jdbc.queryForObject("SELECT COUNT(*) FROM fixed_deposits WHERE account_id=?",Long.class,account));
+            }
+        } finally {
+            pool.shutdownNow();
+            if(!pool.awaitTermination(30,java.util.concurrent.TimeUnit.SECONDS))
+                throw new IllegalStateException("Opening workers did not terminate");
+            for(long id:new long[]{replayUser,competingUser}){
+                jdbc.update("DELETE FROM fixed_deposit_opening_requests WHERE user_id=?",id);
+                jdbc.update("DELETE FROM fixed_deposits WHERE account_id IN (SELECT a.id FROM bank_accounts a JOIN customers c ON a.customer_id=c.id WHERE c.user_id=?)",id);
+                jdbc.update("DELETE FROM ledger_entries WHERE transaction_id IN (SELECT id FROM transaction_requests WHERE user_id=?)",id);
+                jdbc.update("DELETE FROM transaction_requests WHERE user_id=?",id);
+                jdbc.update("DELETE FROM bank_accounts WHERE customer_id IN (SELECT id FROM customers WHERE user_id=?)",id);
+                jdbc.update("DELETE FROM customers WHERE user_id=?",id);
+                jdbc.update("DELETE FROM bank_users WHERE id=?",id);
+            }
+        }
+    }
+    private int compete(long user,long account,BigDecimal amount,java.time.LocalDate date,String key,
+            java.util.concurrent.CyclicBarrier gate) throws Exception {
+        gate.await(10,java.util.concurrent.TimeUnit.SECONDS);
+        try {
+            opening.open(user,account,amount,30,key,date);
+            return 201;
+        } catch(ResponseStatusException e){
+            return e.getStatusCode().value();
+        }
+    }
     private BigDecimal balance(long account){
         return jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,account);
     }
