@@ -26,7 +26,7 @@ class SpringLoanApplicationTest {
     @Configuration @EnableAutoConfiguration
     @EntityScan(basePackages="com.bank.loan")
     @EnableJpaRepositories(basePackages="com.bank.loan")
-    @Import({ApprovedLoanPolicyService.class,LoanApplicationService.class,IdempotentLoanApplicationService.class})
+    @Import({ApprovedLoanPolicyService.class,LoanApplicationService.class,IdempotentLoanApplicationService.class,LoanDecisionService.class})
     static class Config {}
     @DynamicPropertySource static void database(DynamicPropertyRegistry r){
         r.add("spring.datasource.url",()->System.getenv("BANK_TEST_DB_URL"));
@@ -36,6 +36,7 @@ class SpringLoanApplicationTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired IdempotentLoanApplicationService applications;
     @Autowired PlatformTransactionManager manager;
+    @Autowired LoanDecisionService decisions;
     @Test void concurrentReplayAndRollback() throws Exception {
         long user=user("CUSTOMER"),other=user("CUSTOMER");
         var pool=Executors.newFixedThreadPool(2);
@@ -72,6 +73,23 @@ class SpringLoanApplicationTest {
             assertEquals(1L,jdbc.queryForObject("SELECT COUNT(*) FROM loans WHERE account_id=?",Long.class,account));
             assertEquals(1L,jdbc.queryForObject("SELECT COUNT(*) FROM loan_application_requests WHERE user_id=?",Long.class,user));
             assertEquals("APPLIED",jdbc.queryForObject("SELECT status FROM loans WHERE id=?",String.class,id));
+            assertEquals(403,assertThrows(ResponseStatusException.class,()->decisions.decide(user,id,true,date)).getStatusCode().value());
+            assertEquals(409,assertThrows(ResponseStatusException.class,()->decisions.decide(admin,id,true,date.plusDays(1))).getStatusCode().value());
+            assertThrows(IllegalStateException.class,()->tx.executeWithoutResult(s->{
+                decisions.decide(admin,id,true,date);
+                throw new IllegalStateException("Simulated decision rollback");
+            }));
+            assertEquals("APPLIED",jdbc.queryForObject("SELECT status FROM loans WHERE id=?",String.class,id));
+            var approved=decisions.decide(admin,id,true,date);
+            assertEquals("APPROVED",approved.status());
+            assertEquals(new BigDecimal("8.1250"),approved.annualRate());
+            assertNotNull(approved.policyId());
+            assertEquals(admin,jdbc.queryForObject("SELECT decided_by FROM loans WHERE id=?",Long.class,id).longValue());
+            assertEquals(approved,decisions.decide(admin,id,true,date.plusDays(1)));
+            assertEquals(409,assertThrows(ResponseStatusException.class,()->decisions.decide(admin,id,false,date)).getStatusCode().value());
+            long rejected=applications.apply(user,account,Loan.Type.HOME,amount,120,"reject",date);
+            assertEquals("REJECTED",decisions.decide(admin,rejected,false,date).status());
+            assertEquals(409,assertThrows(ResponseStatusException.class,()->decisions.decide(admin,rejected,true,date)).getStatusCode().value());
             assertEquals(new BigDecimal("2000.00"),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,account));
             assertEquals(0L,jdbc.queryForObject("SELECT COUNT(*) FROM transaction_requests WHERE user_id=?",Long.class,user));
         } finally {
