@@ -3,10 +3,17 @@ on:
   workflow_dispatch:
   schedule:
     - cron: '30 3 * * 1'
+  push:
+    branches: [main]
+    paths:
+      - pom.xml
+      - .github/workflows/dependency-security.yml
+      - scripts/check-resolved-dependencies.py
   pull_request:
     paths:
       - pom.xml
       - .github/workflows/dependency-security.yml
+      - scripts/check-resolved-dependencies.py
 permissions:
   contents: read
 jobs:
@@ -19,9 +26,7 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: maven
-      - name: Scan Maven dependencies using OSV
-        uses: google/osv-scanner-action/osv-scanner-action@v2.8.0
-        with:
-          scan-args: |-
-            --recursive
-            .
+      - name: Resolve full Maven dependency graph
+        run: mvn --batch-mode --no-transfer-progress org.apache.maven.plugins:maven-dependency-plugin:3.8.1:list -DoutputFile=target/resolved-dependencies.txt -DoutputAbsoluteArtifactFilename=false
+      - name: Check resolved versions against OSV
+        run: python3 scripts/check-resolved-dependencies.py
