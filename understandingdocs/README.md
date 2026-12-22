@@ -2,6 +2,18 @@
 
 This is a Java backend for banking workflows. Start with one example, then follow the same example through the API, code and database. These notes describe the 0.1.0-rc.1 baseline at [1e2de14](https://github.com/sureshchikuri/bank-new-service/commit/1e2de14a695c074605a37d44e31b90b2539e3356).
 
+## Architecture diagrams
+
+- [Project · Project architecture](architecture-project.md)
+- [Phase 1 · Authentication and activation](architecture-phase-1.md)
+- [Phase 2 · Customer identity and accounts](architecture-phase-2.md)
+- [Phase 3 · Transfers, cash and statements](architecture-phase-3.md)
+- [Phase 4 · Cheque books and clearing](architecture-phase-4.md)
+- [Phase 5 · Fixed deposits](architecture-phase-5.md)
+- [Phase 6 · Loan applications and repayment](architecture-phase-6.md)
+- [Phase 7 · Debit and credit cards](architecture-phase-7.md)
+- [Phase 8 · Audit, notifications and fraud monitoring](architecture-phase-8.md)
+
 | Your goal | Read in order |
 |---|---|
 | Understand the business without coding | [A customer's first transfer](01-banking-basics.md) |

@@ -1,5 +1,7 @@
 # High-level architecture
 
+See the [project diagram](architecture-project.md) and [eight phase diagrams](README.md#architecture-diagrams) for a feature-by-feature view.
+
 [BankApplication](../src/main/java/com/bank/BankApplication.java) starts one Spring Boot application. The feature packages share a process and database. A method call can cross from a loan or deposit service into the ledger while keeping the same database transaction.
 
 ```mermaid
