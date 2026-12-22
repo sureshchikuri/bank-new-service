@@ -21,8 +21,8 @@ import static org.junit.jupiter.api.Assertions.*;
 @EnabledIfEnvironmentVariable(named="BANK_TEST_DB_URL",matches="jdbc:mysql:.*")
 @SpringBootTest(classes=SpringCardIssuanceTest.Config.class,webEnvironment=SpringBootTest.WebEnvironment.NONE)
 class SpringCardIssuanceTest {
-    @Configuration @EnableAutoConfiguration @EntityScan(basePackages="com.bank.card")
-    @EnableJpaRepositories(basePackages="com.bank.card") @Import({CardIssuanceService.class,CardPinService.class})
+    @Configuration @EnableAutoConfiguration @EntityScan(basePackages={"com.bank.card","com.bank.account","com.bank.customer","com.bank.ledger"})
+    @EnableJpaRepositories(basePackages={"com.bank.card","com.bank.account","com.bank.customer","com.bank.ledger"}) @Import({CardIssuanceService.class,CardPinService.class,DebitCardPurchaseService.class,com.bank.ledger.LedgerService.class})
     static class Config {}
     @DynamicPropertySource static void database(DynamicPropertyRegistry r){
         r.add("spring.datasource.url",()->System.getenv("BANK_TEST_DB_URL"));
@@ -32,6 +32,7 @@ class SpringCardIssuanceTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired CardIssuanceService service;
     @Autowired CardPinService pins;
+    @Autowired DebitCardPurchaseService purchases;
     @Autowired PlatformTransactionManager manager;
     private long user(String role){
         String email=UUID.randomUUID()+"@example.test";
@@ -108,8 +109,37 @@ class SpringCardIssuanceTest {
             assertEquals(CardPinService.Result.INCORRECT,pins.verify(owner,receipt.id(),"1234"));
             assertEquals(CardPinService.Result.VERIFIED,pins.verify(owner,receipt.id(),"4321"));
             assertEquals(409,assertThrows(ResponseStatusException.class,()->pins.authorizeReset(admin,owner,receipt.id())).getStatusCode().value());
+            var date=java.time.LocalDate.of(2026,1,1);
+            assertEquals(404,assertThrows(ResponseStatusException.class,()->purchases.purchase(other,receipt.id(),BigDecimal.ONE,"foreign","4321",date)).getStatusCode().value());
+            assertEquals(DebitCardPurchaseService.Status.INCORRECT_PIN,purchases.purchase(owner,receipt.id(),BigDecimal.ONE,"wrong","1234",date).status());
+            assertEquals(1,jdbc.queryForObject("SELECT failed_pin_attempts FROM bank_cards WHERE id=?",Integer.class,receipt.id()));
+            assertThrows(IllegalStateException.class,()->new TransactionTemplate(manager).executeWithoutResult(s->{
+                purchases.purchase(owner,receipt.id(),new BigDecimal("100"),"rollback-purchase","4321",date);
+                throw new IllegalStateException("rollback");
+            }));
+            assertEquals(0L,jdbc.queryForObject("SELECT COUNT(*) FROM debit_card_purchases WHERE card_id=?",Long.class,receipt.id()));
+            assertEquals(new BigDecimal("2000.00"),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,account));
+            var purchaseGate=new CyclicBarrier(2);
+            Callable<DebitCardPurchaseService.Receipt> buy=()->{
+                purchaseGate.await(10,TimeUnit.SECONDS);
+                return purchases.purchase(owner,receipt.id(),new BigDecimal("1000"),"same-purchase","4321",date);
+            };
+            var buy1=pool.submit(buy);var buy2=pool.submit(buy);
+            var paid=buy1.get(30,TimeUnit.SECONDS);
+            assertEquals(paid,buy2.get(30,TimeUnit.SECONDS));
+            assertEquals(DebitCardPurchaseService.Status.PAID,paid.status());
+            assertEquals(new BigDecimal("1000.00"),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,account));
+            assertEquals(2L,jdbc.queryForObject("SELECT COUNT(*) FROM ledger_entries WHERE transaction_id=?",Long.class,paid.transactionId()));
+            assertEquals(409,assertThrows(ResponseStatusException.class,()->purchases.purchase(owner,receipt.id(),new BigDecimal("1001"),"insufficient","4321",date)).getStatusCode().value());
+            assertEquals(409,assertThrows(ResponseStatusException.class,()->purchases.purchase(owner,receipt.id(),new BigDecimal("1001"),"same-purchase","4321",date)).getStatusCode().value());
+            assertEquals(409,assertThrows(ResponseStatusException.class,()->purchases.purchase(owner,receipt.id(),new BigDecimal("4001"),"daily","4321",date)).getStatusCode().value());
+            assertEquals(1L,jdbc.queryForObject("SELECT COUNT(*) FROM debit_card_purchases WHERE card_id=?",Long.class,receipt.id()));
+            assertEquals(new BigDecimal("1000.00"),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,account));
         } finally {
             pool.shutdownNow();pool.awaitTermination(30,TimeUnit.SECONDS);
+            jdbc.update("DELETE p FROM debit_card_purchases p JOIN bank_cards b ON b.id=p.card_id WHERE b.account_id=?",account);
+            jdbc.update("DELETE FROM ledger_entries WHERE transaction_id IN (SELECT id FROM transaction_requests WHERE user_id=?)",owner);
+            jdbc.update("DELETE FROM transaction_requests WHERE user_id=?",owner);
             jdbc.update("DELETE FROM card_issuance_requests WHERE admin_id=?",admin);
             jdbc.update("DELETE FROM bank_cards WHERE account_id=?",account);
             jdbc.update("DELETE FROM bank_accounts WHERE id=?",account);
