@@ -1,0 +1,17 @@
+server:
+  ssl:
+    enabled: true
+    key-store: ${BANK_TLS_KEYSTORE}
+    key-store-password: ${BANK_TLS_KEYSTORE_PASSWORD}
+    key-store-type: PKCS12
+    enabled-protocols: TLSv1.3,TLSv1.2
+  port: ${BANK_HTTPS_PORT:8443}
+  forward-headers-strategy: none
+spring:
+  datasource:
+    url: ${BANK_DB_URL}
+    username: ${BANK_DB_USER}
+    password: ${BANK_DB_PASSWORD}
+bank:
+  rate-limit:
+    enabled: true
