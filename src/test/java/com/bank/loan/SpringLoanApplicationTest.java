@@ -90,6 +90,19 @@ class SpringLoanApplicationTest {
             long rejected=applications.apply(user,account,Loan.Type.HOME,amount,120,"reject",date);
             assertEquals("REJECTED",decisions.decide(admin,rejected,false,date).status());
             assertEquals(409,assertThrows(ResponseStatusException.class,()->decisions.decide(admin,rejected,true,date)).getStatusCode().value());
+            long competing=applications.apply(user,account,Loan.Type.HOME,amount,120,"competing",date);
+            long secondAdmin=user("ADMIN");
+            try {
+                var decisionGate=new CyclicBarrier(2);
+                var approveTask=pool.submit(()->compete(decisionGate,admin,competing,true,date));
+                var rejectTask=pool.submit(()->compete(decisionGate,secondAdmin,competing,false,date));
+                int a=approveTask.get(30,TimeUnit.SECONDS),b=rejectTask.get(30,TimeUnit.SECONDS);
+                assertTrue((a==200 && b==409)||(a==409 && b==200));
+                assertEquals(a==200?"APPROVED":"REJECTED",jdbc.queryForObject("SELECT status FROM loans WHERE id=?",String.class,competing));
+                assertEquals(1L,jdbc.queryForObject("SELECT version FROM loans WHERE id=?",Long.class,competing));
+            } finally {
+                // Decision actor is retained until the loan fixture is removed.
+            }
             assertEquals(new BigDecimal("2000.00"),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,account));
             assertEquals(0L,jdbc.queryForObject("SELECT COUNT(*) FROM transaction_requests WHERE user_id=?",Long.class,user));
         } finally {
@@ -104,6 +117,11 @@ class SpringLoanApplicationTest {
             }
             // Immutable approved policy and its approver remain in the disposable CI database.
         }
+    }
+    private int compete(CyclicBarrier gate,long admin,long loan,boolean approve,LocalDate date) throws Exception {
+        gate.await(10,TimeUnit.SECONDS);
+        try {decisions.decide(admin,loan,approve,date);return 200;}
+        catch(ResponseStatusException e){return e.getStatusCode().value();}
     }
     private long user(String role){
         String email=UUID.randomUUID()+"@example.invalid";
