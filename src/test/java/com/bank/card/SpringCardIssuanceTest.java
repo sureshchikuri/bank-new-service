@@ -131,6 +131,9 @@ class SpringCardIssuanceTest {
             var buy1=pool.submit(buy);var buy2=pool.submit(buy);
             var paid=buy1.get(30,TimeUnit.SECONDS);
             assertEquals(paid,buy2.get(30,TimeUnit.SECONDS));
+            assertEquals(1L,jdbc.queryForObject("SELECT COUNT(*) FROM audit_events WHERE actor_user_id=? AND action_code='LEDGER_POSTED' AND resource_type='TRANSACTION' AND resource_id=?",Long.class,owner,paid.transactionId()));
+            assertEquals(1L,jdbc.queryForObject("SELECT COUNT(*) FROM audit_events WHERE actor_user_id=? AND action_code='CARD_ISSUED' AND resource_type='CARD' AND resource_id=?",Long.class,admin,receipt.id()));
+            assertEquals(1L,jdbc.queryForObject("SELECT COUNT(*) FROM audit_events WHERE actor_user_id=? AND action_code='LEDGER_POSTED'",Long.class,owner));
             assertEquals(DebitCardPurchaseService.Status.PAID,paid.status());
             assertEquals(new BigDecimal("1000.00"),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,account));
             assertEquals(2L,jdbc.queryForObject("SELECT COUNT(*) FROM ledger_entries WHERE transaction_id=?",Long.class,paid.transactionId()));
@@ -176,6 +179,8 @@ class SpringCardIssuanceTest {
             var repay1=pool.submit(repay);var repay2=pool.submit(repay);
             var repayment=repay1.get(30,TimeUnit.SECONDS);
             assertEquals(repayment,repay2.get(30,TimeUnit.SECONDS));
+            assertEquals(1L,jdbc.queryForObject("SELECT COUNT(*) FROM audit_events WHERE actor_user_id=? AND action_code='LEDGER_POSTED' AND resource_id=?",Long.class,owner,repayment.transactionId()));
+            assertEquals(2L,jdbc.queryForObject("SELECT COUNT(*) FROM audit_events WHERE actor_user_id=? AND action_code='LEDGER_POSTED'",Long.class,owner));
             assertEquals(new BigDecimal("24500.00"),jdbc.queryForObject("SELECT outstanding FROM bank_cards WHERE id=?",BigDecimal.class,creditCard.id()));
             assertEquals(new BigDecimal("500.00"),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,account));
             assertEquals(2L,jdbc.queryForObject("SELECT COUNT(*) FROM ledger_entries WHERE transaction_id=?",Long.class,repayment.transactionId()));
