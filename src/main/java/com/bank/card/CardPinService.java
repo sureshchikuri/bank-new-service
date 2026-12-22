@@ -66,4 +66,16 @@ public class CardPinService {
         if(!"ACTIVE".equals(row.status()))throw new ResponseStatusException(HttpStatus.CONFLICT);
         jdbc.update("UPDATE bank_cards SET status='BLOCKED',version=version+1 WHERE id=?",card);
     }
+
+    // Administrator authorizes reset; only the owner can choose the replacement PIN.
+    @Transactional
+    public void authorizeReset(long admin,long owner,long card){
+        if(admin<=0)throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        if(jdbc.query("SELECT id FROM bank_users WHERE id=? AND role='ADMIN' FOR UPDATE",(rs,n)->rs.getLong(1),admin).isEmpty())
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        var row=lock(owner,card);
+        eligible(row);
+        if(!"BLOCKED".equals(row.status()))throw new ResponseStatusException(HttpStatus.CONFLICT);
+        jdbc.update("UPDATE bank_cards SET status='INACTIVE',pin_hash=NULL,failed_pin_attempts=0,version=version+1 WHERE id=?",card);
+    }
 }
