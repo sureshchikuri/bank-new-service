@@ -23,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 @EnabledIfEnvironmentVariable(named="BANK_TEST_DB_URL",matches="jdbc:mysql:.*")
-@SpringBootTest(classes=BankApplication.class, properties="management.health.mail.enabled=false")
+@SpringBootTest(classes=BankApplication.class, properties={"management.health.mail.enabled=false","bank.card.issuance.enabled=true","bank.card.lifecycle.enabled=true","bank.card.debit-purchase.enabled=true","bank.card.credit.enabled=true","bank.card.query.enabled=true"})
 @AutoConfigureMockMvc
 class CoreBankingWorkflowTest {
     @DynamicPropertySource static void properties(DynamicPropertyRegistry r){
@@ -78,6 +78,23 @@ class CoreBankingWorkflowTest {
         assertEquals(new BigDecimal("600.00"),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,a));
         assertEquals(new BigDecimal("300.00"),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,b));
         mvc.perform(get("/api/accounts/"+a+"/statement").header("Authorization",customer).param("from","2000-01-01T00:00:00Z").param("to","2199-01-01T00:00:00Z")).andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(3));
+        assertEquals(0L,jdbc.queryForObject("SELECT COUNT(*) FROM (SELECT transaction_id FROM ledger_entries WHERE transaction_id IN (SELECT transaction_id FROM ledger_entries WHERE account_id IN (?,?)) GROUP BY transaction_id HAVING SUM(amount)<>0 OR COUNT(*)<>2) x",Long.class,a,b));
+
+        long owner=jdbc.queryForObject("SELECT id FROM bank_users WHERE email=?",Long.class,email);
+        long debit=id(mvc.perform(post("/api/admin/cards").header("Authorization",admin).header("Idempotency-Key",UUID.randomUUID().toString()).contentType("application/json")
+            .content("{\"ownerId\":"+owner+",\"accountId\":"+a+",\"type\":\"DEBIT\",\"dailyLimit\":500,\"creditLimit\":0}")).andExpect(status().isOk()));
+        long credit=id(mvc.perform(post("/api/admin/cards").header("Authorization",admin).header("Idempotency-Key",UUID.randomUUID().toString()).contentType("application/json")
+            .content("{\"ownerId\":"+owner+",\"accountId\":"+a+",\"type\":\"CREDIT\",\"dailyLimit\":500,\"creditLimit\":1000}")).andExpect(status().isOk()));
+        for(long card:new long[]{debit,credit})mvc.perform(post("/api/cards/"+card+"/activate").header("Authorization",customer).contentType("application/json").content("{\"pin\":\"4321\"}")).andExpect(status().isNoContent());
+        String debitKey=UUID.randomUUID().toString();
+        for(int i=0;i<2;i++)mvc.perform(post("/api/cards/"+debit+"/debit-purchases").header("Authorization",customer).header("Idempotency-Key",debitKey).contentType("application/json").content("{\"amount\":100,\"pin\":\"4321\"}")).andExpect(status().isOk()).andExpect(jsonPath("$.status").value("PAID"));
+        assertEquals(new BigDecimal("500.00"),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,a));
+        mvc.perform(post("/api/cards/"+credit+"/credit-purchases").header("Authorization",customer).header("Idempotency-Key",UUID.randomUUID().toString()).contentType("application/json").content("{\"amount\":200,\"pin\":\"4321\"}")).andExpect(status().isOk()).andExpect(jsonPath("$.status").value("PAID"));
+        assertEquals(new BigDecimal("500.00"),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,a));
+        String repayKey=UUID.randomUUID().toString();
+        for(int i=0;i<2;i++)mvc.perform(post("/api/cards/"+credit+"/credit-repayments").header("Authorization",customer).header("Idempotency-Key",repayKey).contentType("application/json").content("{\"amount\":150}")).andExpect(status().isOk());
+        mvc.perform(get("/api/cards/"+credit).header("Authorization",customer)).andExpect(status().isOk()).andExpect(jsonPath("$.outstanding").value(50)).andExpect(jsonPath("$.availableCredit").value(950)).andExpect(jsonPath("$.pinHash").doesNotExist());
+        assertEquals(new BigDecimal("350.00"),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,a));
         assertEquals(0L,jdbc.queryForObject("SELECT COUNT(*) FROM (SELECT transaction_id FROM ledger_entries WHERE transaction_id IN (SELECT transaction_id FROM ledger_entries WHERE account_id IN (?,?)) GROUP BY transaction_id HAVING SUM(amount)<>0 OR COUNT(*)<>2) x",Long.class,a,b));
         // Committed fixtures intentionally remain in the disposable CI database.
     }
