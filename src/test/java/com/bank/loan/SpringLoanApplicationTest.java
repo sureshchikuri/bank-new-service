@@ -191,9 +191,9 @@ class SpringLoanApplicationTest {
             assertEquals("OVERDUE",queries.installments(user,id).get(1).status());
             assertEquals("PAID",queries.installments(user,id).getFirst().status());
             assertEquals(0,overdue.markOverdue(date.plusMonths(2).plusDays(1)));
-            var second=repayments.repay(user,id,2,date.plusMonths(2).plusDays(1));
+            var overduePayment=repayments.repay(user,id,2,date.plusMonths(2).plusDays(1));
             assertEquals("PAID",queries.installments(user,id).get(1).status());
-            assertEquals(second.transactionId(),queries.installments(user,id).get(1).transactionId().longValue());
+            assertEquals(overduePayment.transactionId(),queries.installments(user,id).get(1).transactionId().longValue());
             assertEquals(0,jdbc.queryForObject("SELECT SUM(principal) FROM loan_installments WHERE loan_id=? AND status<>'PAID'",BigDecimal.class,id).compareTo(queries.details(user,id).outstandingPrincipal()));
         } finally {
             pool.shutdownNow();
