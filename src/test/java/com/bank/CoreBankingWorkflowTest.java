@@ -37,6 +37,8 @@ class CoreBankingWorkflowTest {
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper json;
     @Autowired JdbcTemplate jdbc;
+    @Autowired com.bank.deposit.FixedDepositMaturityService maturity;
+    @Autowired com.bank.card.CreditCardReconciliationService reconciliation;
     @MockitoBean JavaMailSender mail;
     private static final String PASSWORD="test-password-123";
     private String credentials(String email) throws Exception {
@@ -146,6 +148,30 @@ class CoreBankingWorkflowTest {
         assertEquals(java.util.List.of("CLEARED","BOUNCED","BOUNCED","STOPPED"),jdbc.queryForList("SELECT status FROM cheques WHERE book_id=? ORDER BY id",String.class,book));
         assertEquals(new BigDecimal("250.00"),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,a));
         assertEquals(0L,jdbc.queryForObject("SELECT COUNT(*) FROM (SELECT transaction_id FROM ledger_entries WHERE transaction_id IN (SELECT transaction_id FROM ledger_entries WHERE account_id IN (?,?)) GROUP BY transaction_id HAVING SUM(amount)<>0 OR COUNT(*)<>2) x",Long.class,a,b));
+
+        mvc.perform(post("/api/admin/cash/deposit").header("Authorization",admin).header("Idempotency-Key",UUID.randomUUID().toString()).contentType("application/json").content("{\"accountId\":"+a+",\"amount\":1000}")).andExpect(status().isOk());
+        long matured=id(mvc.perform(post("/api/fixed-deposits").header("Authorization",customer).header("Idempotency-Key",UUID.randomUUID().toString()).contentType("application/json").content(fdRequest)).andExpect(status().isCreated()));
+        var due=jdbc.queryForObject("SELECT matures_on FROM fixed_deposits WHERE id=?",java.time.LocalDate.class,matured);
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,()->maturity.settle(owner,matured,due.minusDays(1)));
+        var settlement=maturity.settle(owner,matured,due);
+        assertEquals(settlement,maturity.settle(owner,matured,due.plusDays(1)));
+        var opened=jdbc.queryForObject("SELECT opened_on FROM fixed_deposits WHERE id=?",java.time.LocalDate.class,matured);
+        long quarterDays=java.time.temporal.ChronoUnit.DAYS.between(opened,opened.plusMonths(3));
+        BigDecimal expectedPayout=new BigDecimal("1000").add(new BigDecimal("375").divide(BigDecimal.valueOf(quarterDays),2,java.math.RoundingMode.HALF_UP));
+        assertEquals(expectedPayout,settlement.amount());
+        assertEquals("REDEEMED",jdbc.queryForObject("SELECT status FROM fixed_deposits WHERE id=?",String.class,matured));
+        assertEquals(new BigDecimal("250.00").add(expectedPayout),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,a));
+        // Reconcile both accounts from their complete posting history (opened at zero).
+        for(long account:new long[]{a,b}){
+            BigDecimal balance=jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,account);
+            BigDecimal postings=jdbc.queryForObject("SELECT COALESCE(SUM(amount),0) FROM ledger_entries WHERE account_id=?",BigDecimal.class,account);
+            assertEquals(0,balance.compareTo(postings));
+        }
+        assertEquals(0L,jdbc.queryForObject("SELECT COUNT(*) FROM (SELECT transaction_id FROM ledger_entries WHERE transaction_id IN (SELECT transaction_id FROM ledger_entries WHERE account_id IN (?,?)) GROUP BY transaction_id HAVING SUM(amount)<>0 OR COUNT(*)<>2) x",Long.class,a,b));
+        assertEquals(0L,jdbc.queryForObject("SELECT COUNT(*) FROM loan_installments WHERE loan_id=? AND status<>'PAID'",Long.class,loan));
+        assertEquals(0,new BigDecimal("2000.00").compareTo(jdbc.queryForObject("SELECT SUM(principal) FROM loan_installments WHERE loan_id=? AND status='PAID'",BigDecimal.class,loan)));
+        assertTrue(reconciliation.differences(credit-1,1).stream().noneMatch(d->d.cardId()==credit));
+        assertEquals(0,new BigDecimal("50.00").compareTo(jdbc.queryForObject("SELECT outstanding FROM bank_cards WHERE id=?",BigDecimal.class,credit)));
         // Committed fixtures intentionally remain in the disposable CI database.
     }
 }
