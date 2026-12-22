@@ -254,6 +254,56 @@ class SpringFixedDepositApprovedOpeningTest {
             }
         }
     }
+    @Test void competingMaturityAndEarlyClosurePostOnlyOnePayout() throws Exception {
+        long user=user();
+        var pool=java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            long account=account(user);
+            var date=java.time.LocalDate.of(2202,1,1);
+            String email=UUID.randomUUID()+"@example.invalid",version=UUID.randomUUID().toString();
+            jdbc.update("INSERT INTO bank_users(email,password_hash,role) VALUES (?,?,'ADMIN')",email,"test");
+            long admin=jdbc.queryForObject("SELECT id FROM bank_users WHERE email=?",Long.class,email);
+            jdbc.update("INSERT INTO fixed_deposit_rate_cards(policy_version,effective_from,effective_until_exclusive,premature_penalty_points) VALUES (?,?,?,1.0000)",version,date,date.plusDays(1));
+            long card=jdbc.queryForObject("SELECT id FROM fixed_deposit_rate_cards WHERE policy_version=?",Long.class,version);
+            jdbc.update("INSERT INTO fixed_deposit_rate_bands(rate_card_id,minimum_days,maximum_days,annual_rate) VALUES (?,7,730,8.0000)",card);
+            jdbc.update("UPDATE fixed_deposit_rate_cards SET approval_status='APPROVED',approved_by=?,approved_at=CURRENT_TIMESTAMP WHERE id=?",admin,card);
+            long id=opening.open(user,account,new BigDecimal("1000.00"),730,"race",date);
+            var due=date.plusDays(730);
+            var gate=new java.util.concurrent.CyclicBarrier(2);
+            var first=pool.submit(()->{
+                gate.await(10,java.util.concurrent.TimeUnit.SECONDS);
+                try {maturity.settle(user,id,due);return 200;}
+                catch(ResponseStatusException e){return e.getStatusCode().value();}
+            });
+            var second=pool.submit(()->{
+                gate.await(10,java.util.concurrent.TimeUnit.SECONDS);
+                try {premature.close(user,id,due.minusDays(1));return 200;}
+                catch(ResponseStatusException e){return e.getStatusCode().value();}
+            });
+            var outcomes=java.util.List.of(first.get(30,java.util.concurrent.TimeUnit.SECONDS),second.get(30,java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(1,outcomes.stream().filter(x->x==200).count());
+            assertEquals(1,outcomes.stream().filter(x->x==409).count());
+            String status=jdbc.queryForObject("SELECT status FROM fixed_deposits WHERE id=?",String.class,id);
+            assertTrue(java.util.Set.of("REDEEMED","CLOSED_EARLY").contains(status));
+            BigDecimal payout=jdbc.queryForObject("SELECT payout_amount FROM fixed_deposits WHERE id=?",BigDecimal.class,id);
+            assertEquals(new BigDecimal("1000.00").add(payout),balance(account));
+            long posting=jdbc.queryForObject("SELECT payout_transaction_id FROM fixed_deposits WHERE id=?",Long.class,id);
+            assertEquals(2L,jdbc.queryForObject("SELECT COUNT(*) FROM transaction_requests WHERE user_id=?",Long.class,user));
+            assertEquals(2L,jdbc.queryForObject("SELECT COUNT(*) FROM ledger_entries WHERE transaction_id=?",Long.class,posting));
+            assertEquals(0,jdbc.queryForObject("SELECT SUM(amount) FROM ledger_entries WHERE transaction_id=?",BigDecimal.class,posting).signum());
+        } finally {
+            pool.shutdownNow();
+            if(!pool.awaitTermination(30,java.util.concurrent.TimeUnit.SECONDS))
+                throw new IllegalStateException("Settlement workers did not terminate");
+            jdbc.update("DELETE FROM fixed_deposit_opening_requests WHERE user_id=?",user);
+            jdbc.update("DELETE FROM fixed_deposits WHERE account_id IN (SELECT a.id FROM bank_accounts a JOIN customers c ON c.id=a.customer_id WHERE c.user_id=?)",user);
+            jdbc.update("DELETE FROM ledger_entries WHERE transaction_id IN (SELECT id FROM transaction_requests WHERE user_id=?)",user);
+            jdbc.update("DELETE FROM transaction_requests WHERE user_id=?",user);
+            jdbc.update("DELETE FROM bank_accounts WHERE customer_id IN (SELECT id FROM customers WHERE user_id=?)",user);
+            jdbc.update("DELETE FROM customers WHERE user_id=?",user);
+            jdbc.update("DELETE FROM bank_users WHERE id=?",user);
+        }
+    }
     private BigDecimal balance(long account){
         return jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,account);
     }
