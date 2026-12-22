@@ -22,7 +22,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @SpringBootTest(classes=SpringCardIssuanceTest.Config.class,webEnvironment=SpringBootTest.WebEnvironment.NONE)
 class SpringCardIssuanceTest {
     @Configuration @EnableAutoConfiguration @EntityScan(basePackages={"com.bank.card","com.bank.account","com.bank.customer","com.bank.ledger"})
-    @EnableJpaRepositories(basePackages={"com.bank.card","com.bank.account","com.bank.customer","com.bank.ledger"}) @Import({CardIssuanceService.class,CardPinService.class,DebitCardPurchaseService.class,CreditCardPurchaseService.class,CreditCardRepaymentService.class,CardQueryService.class,com.bank.ledger.LedgerService.class})
+    @EnableJpaRepositories(basePackages={"com.bank.card","com.bank.account","com.bank.customer","com.bank.ledger"}) @Import({CardIssuanceService.class,CardPinService.class,DebitCardPurchaseService.class,CreditCardPurchaseService.class,CreditCardRepaymentService.class,CardQueryService.class,CreditCardReconciliationService.class,com.bank.ledger.LedgerService.class})
     static class Config {}
     @DynamicPropertySource static void database(DynamicPropertyRegistry r){
         r.add("spring.datasource.url",()->System.getenv("BANK_TEST_DB_URL"));
@@ -36,6 +36,7 @@ class SpringCardIssuanceTest {
     @Autowired CreditCardPurchaseService creditPurchases;
     @Autowired CreditCardRepaymentService repayments;
     @Autowired CardQueryService queries;
+    @Autowired CreditCardReconciliationService reconciliation;
     @Autowired PlatformTransactionManager manager;
     private long user(String role){
         String email=UUID.randomUUID()+"@example.test";
@@ -188,6 +189,13 @@ class SpringCardIssuanceTest {
             assertEquals(404,assertThrows(ResponseStatusException.class,()->queries.history(other,creditCard.id(),date,date.plusDays(5),0,20)).getStatusCode().value());
             var history=queries.history(owner,creditCard.id(),date,date.plusDays(5),0,20);
             assertEquals(7,history.size());
+            assertTrue(reconciliation.differences(creditCard.id()-1,100).stream().noneMatch(d->d.cardId()==creditCard.id()));
+            jdbc.update("UPDATE bank_cards SET outstanding=24999 WHERE id=?",creditCard.id());
+            assertTrue(reconciliation.differences(creditCard.id()-1,100).stream().anyMatch(d->d.cardId()==creditCard.id()));
+            jdbc.update("UPDATE bank_cards SET outstanding=25000 WHERE id=?",creditCard.id());
+            assertEquals(0L,jdbc.queryForObject("SELECT COUNT(*) FROM (SELECT journal_id FROM credit_card_accounting_entries GROUP BY journal_id HAVING SUM(signed_amount)<>0) unbalanced",Long.class));
+            assertThrows(org.springframework.dao.DataAccessException.class,()->jdbc.update("UPDATE credit_card_accounting SET amount=amount WHERE purchase_id=?",creditPaid.purchaseId()));
+            assertThrows(org.springframework.dao.DataAccessException.class,()->jdbc.update("DELETE FROM credit_card_accounting WHERE purchase_id=?",creditPaid.purchaseId()));
             assertEquals("CREDIT_PURCHASE",history.getFirst().type());
             assertEquals(1,history.stream().filter(e->e.type().equals("CREDIT_REPAYMENT")).count());
             assertEquals(history.subList(2,4),queries.history(owner,creditCard.id(),date,date.plusDays(5),1,2));
@@ -197,6 +205,8 @@ class SpringCardIssuanceTest {
             assertEquals(new BigDecimal("500.00"),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,account));
         } finally {
             pool.shutdownNow();pool.awaitTermination(30,TimeUnit.SECONDS);
+            // Committed append-only accounting fixtures remain in the disposable MySQL test database.
+            if(jdbc.queryForObject("SELECT COUNT(*) FROM credit_card_accounting j JOIN credit_card_purchases p ON p.id=j.purchase_id JOIN bank_cards b ON b.id=p.card_id WHERE b.account_id=?",Long.class,account)==0){
             jdbc.update("DELETE p FROM credit_card_repayments p JOIN bank_cards b ON b.id=p.card_id WHERE b.account_id=?",account);
             jdbc.update("DELETE p FROM credit_card_purchases p JOIN bank_cards b ON b.id=p.card_id WHERE b.account_id=?",account);
             jdbc.update("DELETE p FROM debit_card_purchases p JOIN bank_cards b ON b.id=p.card_id WHERE b.account_id=?",account);
@@ -207,6 +217,7 @@ class SpringCardIssuanceTest {
             jdbc.update("DELETE FROM bank_accounts WHERE id=?",account);
             jdbc.update("DELETE FROM customers WHERE id=?",customer);
             jdbc.update("DELETE FROM bank_users WHERE id IN (?,?,?)",admin,owner,other);
+            }
         }
     }
 }
