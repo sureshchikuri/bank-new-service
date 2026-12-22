@@ -142,12 +142,43 @@ class SpringLoanApplicationTest {
             }));
             assertEquals("PENDING",jdbc.queryForObject("SELECT status FROM loan_installments WHERE loan_id=? AND installment_number=1",String.class,id));
             assertEquals(new BigDecimal("102000.00"),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,account));
-            var repayment=repayments.repay(user,id,1,date);
+            var paymentGate=new CyclicBarrier(2);
+            Callable<LoanRepaymentService.Receipt> payment=()->{
+                paymentGate.await(10,TimeUnit.SECONDS);
+                return repayments.repay(user,id,1,date);
+            };
+            var payment1=pool.submit(payment);var payment2=pool.submit(payment);
+            var repayment=payment1.get(30,TimeUnit.SECONDS);
+            assertEquals(repayment,payment2.get(30,TimeUnit.SECONDS));
             assertEquals(repayment,repayments.repay(user,id,1,date.plusDays(1)));
             assertEquals(new BigDecimal("102000.00").subtract(repayment.amount()),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,account));
             assertEquals("PAID",jdbc.queryForObject("SELECT status FROM loan_installments WHERE loan_id=? AND installment_number=1",String.class,id));
             assertEquals(2L,jdbc.queryForObject("SELECT COUNT(*) FROM ledger_entries WHERE transaction_id=?",Long.class,repayment.transactionId()));
             assertEquals(2L,jdbc.queryForObject("SELECT COUNT(*) FROM transaction_requests WHERE user_id=?",Long.class,user));
+            // Test-only balance fixture: exercise insufficient funds, then fund all remaining EMIs.
+            BigDecimal before=jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,account);
+            jdbc.update("UPDATE bank_accounts SET balance=0 WHERE id=?",account);
+            assertEquals(409,assertThrows(ResponseStatusException.class,()->repayments.repay(user,id,2,date)).getStatusCode().value());
+            assertEquals("PENDING",jdbc.queryForObject("SELECT status FROM loan_installments WHERE loan_id=? AND installment_number=2",String.class,id));
+            assertEquals(2L,jdbc.queryForObject("SELECT COUNT(*) FROM transaction_requests WHERE user_id=?",Long.class,user));
+            jdbc.update("UPDATE bank_accounts SET balance=? WHERE id=?",before,account);
+            // Use a separate short loan for final closure, with a test-only approved policy.
+            String shortVersion=UUID.randomUUID().toString();
+            jdbc.update("""
+                INSERT INTO loan_product_policies(policy_version,loan_type,minimum_principal,maximum_principal,
+                minimum_months,maximum_months,annual_rate,effective_from,effective_until_exclusive)
+                VALUES (?,'PERSONAL',1000,10000,1,2,0,?,?)
+                """,shortVersion,date,date.plusDays(1));
+            jdbc.update("UPDATE loan_product_policies SET approval_status='APPROVED',approved_by=?,approved_at=CURRENT_TIMESTAMP WHERE policy_version=?",admin,shortVersion);
+            long shortLoan=applications.apply(user,account,Loan.Type.PERSONAL,new BigDecimal("1000.00"),2,"short",date);
+            decisions.decide(admin,shortLoan,true,date);
+            disbursements.disburse(admin,shortLoan,date);
+            repayments.repay(user,shortLoan,1,date.plusMonths(1));
+            assertEquals("ACTIVE",jdbc.queryForObject("SELECT status FROM loans WHERE id=?",String.class,shortLoan));
+            var last=repayments.repay(user,shortLoan,2,date.plusMonths(2));
+            assertEquals("CLOSED",jdbc.queryForObject("SELECT status FROM loans WHERE id=?",String.class,shortLoan));
+            assertEquals(last,repayments.repay(user,shortLoan,2,date.plusMonths(3)));
+            assertEquals(before,jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,account));
         } finally {
             pool.shutdownNow();
             if(!pool.awaitTermination(30,TimeUnit.SECONDS))throw new IllegalStateException("Application workers did not terminate");
