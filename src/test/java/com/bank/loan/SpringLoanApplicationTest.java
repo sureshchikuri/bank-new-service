@@ -24,9 +24,9 @@ import static org.junit.jupiter.api.Assertions.*;
 @SpringBootTest(classes=SpringLoanApplicationTest.Config.class,webEnvironment=SpringBootTest.WebEnvironment.NONE)
 class SpringLoanApplicationTest {
     @Configuration @EnableAutoConfiguration
-    @EntityScan(basePackages="com.bank.loan")
-    @EnableJpaRepositories(basePackages="com.bank.loan")
-    @Import({ApprovedLoanPolicyService.class,LoanApplicationService.class,IdempotentLoanApplicationService.class,LoanDecisionService.class})
+    @EntityScan(basePackages={"com.bank.loan","com.bank.account","com.bank.customer","com.bank.ledger"})
+    @EnableJpaRepositories(basePackages={"com.bank.loan","com.bank.account","com.bank.customer","com.bank.ledger"})
+    @Import({ApprovedLoanPolicyService.class,LoanApplicationService.class,IdempotentLoanApplicationService.class,LoanDecisionService.class,LoanDisbursementService.class,com.bank.ledger.LedgerService.class})
     static class Config {}
     @DynamicPropertySource static void database(DynamicPropertyRegistry r){
         r.add("spring.datasource.url",()->System.getenv("BANK_TEST_DB_URL"));
@@ -37,6 +37,7 @@ class SpringLoanApplicationTest {
     @Autowired IdempotentLoanApplicationService applications;
     @Autowired PlatformTransactionManager manager;
     @Autowired LoanDecisionService decisions;
+    @Autowired LoanDisbursementService disbursements;
     @Test void concurrentReplayAndRollback() throws Exception {
         long user=user("CUSTOMER"),other=user("CUSTOMER");
         var pool=Executors.newFixedThreadPool(2);
@@ -105,12 +106,32 @@ class SpringLoanApplicationTest {
             }
             assertEquals(new BigDecimal("2000.00"),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,account));
             assertEquals(0L,jdbc.queryForObject("SELECT COUNT(*) FROM transaction_requests WHERE user_id=?",Long.class,user));
+            assertEquals(403,assertThrows(ResponseStatusException.class,()->disbursements.disburse(user,id,date)).getStatusCode().value());
+            assertEquals(409,assertThrows(ResponseStatusException.class,()->disbursements.disburse(admin,rejected,date)).getStatusCode().value());
+            assertThrows(IllegalStateException.class,()->tx.executeWithoutResult(s->{
+                disbursements.disburse(admin,id,date);
+                throw new IllegalStateException("Simulated disbursement rollback");
+            }));
+            assertEquals("APPROVED",jdbc.queryForObject("SELECT status FROM loans WHERE id=?",String.class,id));
+            assertEquals(0L,jdbc.queryForObject("SELECT COUNT(*) FROM loan_installments WHERE loan_id=?",Long.class,id));
+            assertEquals(new BigDecimal("2000.00"),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,account));
+            var paid=disbursements.disburse(admin,id,date);
+            assertEquals(paid,disbursements.disburse(admin,id,date.plusDays(1)));
+            assertEquals("ACTIVE",jdbc.queryForObject("SELECT status FROM loans WHERE id=?",String.class,id));
+            assertEquals(new BigDecimal("102000.00"),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,account));
+            assertEquals(120L,jdbc.queryForObject("SELECT COUNT(*) FROM loan_installments WHERE loan_id=?",Long.class,id));
+            assertEquals(amount,jdbc.queryForObject("SELECT SUM(principal) FROM loan_installments WHERE loan_id=?",BigDecimal.class,id));
+            assertEquals(2L,jdbc.queryForObject("SELECT COUNT(*) FROM ledger_entries WHERE transaction_id=?",Long.class,paid.transactionId()));
+            assertEquals(1L,jdbc.queryForObject("SELECT COUNT(*) FROM transaction_requests WHERE user_id=?",Long.class,user));
         } finally {
             pool.shutdownNow();
             if(!pool.awaitTermination(30,TimeUnit.SECONDS))throw new IllegalStateException("Application workers did not terminate");
             for(long id:new long[]{user,other}){
                 jdbc.update("DELETE FROM loan_application_requests WHERE user_id=?",id);
+                jdbc.update("DELETE FROM loan_installments WHERE loan_id IN (SELECT l.id FROM loans l JOIN bank_accounts a ON a.id=l.account_id JOIN customers c ON c.id=a.customer_id WHERE c.user_id=?)",id);
                 jdbc.update("DELETE FROM loans WHERE account_id IN (SELECT a.id FROM bank_accounts a JOIN customers c ON a.customer_id=c.id WHERE c.user_id=?)",id);
+                jdbc.update("DELETE FROM ledger_entries WHERE transaction_id IN (SELECT id FROM transaction_requests WHERE user_id=?)",id);
+                jdbc.update("DELETE FROM transaction_requests WHERE user_id=?",id);
                 jdbc.update("DELETE FROM bank_accounts WHERE customer_id IN (SELECT id FROM customers WHERE user_id=?)",id);
                 jdbc.update("DELETE FROM customers WHERE user_id=?",id);
                 jdbc.update("DELETE FROM bank_users WHERE id=?",id);

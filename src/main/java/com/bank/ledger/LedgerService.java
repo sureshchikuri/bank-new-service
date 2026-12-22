@@ -53,6 +53,11 @@ public class LedgerService {
     public Receipt payFixedDeposit(long userId,long accountId,BigDecimal amount,String internalKey){
         return executeInternal(userId,Operation.DEPOSIT,accountId,null,amount,internalKey,false,"FD_PAYOUT:");
     }
+    // Internal only: loan activation and schedule persistence must share this transaction.
+    @Transactional(propagation=org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public Receipt disburseLoan(long userId,long accountId,BigDecimal amount,String internalKey){
+        return executeInternal(userId,Operation.DEPOSIT,accountId,null,amount,internalKey,false,"LOAN_DISBURSEMENT:");
+    }
     private Receipt executeInternal(long userId,Operation operation,long accountId,Long destination,BigDecimal amount,String key,boolean teller,String internalPurpose){
         if(operation==null || amount==null || amount.signum()<=0 || key==null || !key.matches("[A-Za-z0-9_-]{1,80}")
             || accountId<=0 || (operation==Operation.TRANSFER ? destination==null || destination<=0 || destination==accountId : destination!=null))
