@@ -27,7 +27,7 @@ class SpringLedgerIntegrationTest {
     @EnableAutoConfiguration
     @EntityScan(basePackageClasses={BankAccount.class,Customer.class,LedgerEntry.class})
     @EnableJpaRepositories(basePackages={"com.bank.account","com.bank.customer","com.bank.ledger"})
-    @Import(LedgerService.class)
+    @Import({LedgerService.class,TransferRecoveryService.class})
     static class Config {}
     @DynamicPropertySource static void database(DynamicPropertyRegistry r){
         r.add("spring.datasource.url",()->System.getenv("BANK_TEST_DB_URL"));
@@ -35,6 +35,7 @@ class SpringLedgerIntegrationTest {
         r.add("spring.datasource.password",()->System.getenv("BANK_TEST_DB_PASSWORD"));
     }
     @Autowired LedgerService service;
+    @Autowired TransferRecoveryService recovery;
     @Autowired JdbcTemplate jdbc;
     @Test void frozenDestinationRollsBackSourceDebit(){
         String email=UUID.randomUUID()+"@example.invalid";
@@ -59,7 +60,7 @@ class SpringLedgerIntegrationTest {
         }
     }
     private long account(long customer,String status,String amount){
-        String number=UUID.randomUUID().toString().replace("-","").substring(0,12);
+        String number=String.format(java.util.Locale.ROOT,"%012d",java.util.concurrent.ThreadLocalRandom.current().nextLong(1_000_000_000_000L));
         jdbc.update("INSERT INTO bank_accounts(customer_id,account_number,account_type,status,balance) VALUES (?,?,'SAVINGS',?,?)",customer,number,status,new BigDecimal(amount));
         return jdbc.queryForObject("SELECT id FROM bank_accounts WHERE account_number=?",Long.class,number);
     }
@@ -96,6 +97,89 @@ class SpringLedgerIntegrationTest {
         } finally {
             pool.shutdownNow();
             pool.awaitTermination(30,java.util.concurrent.TimeUnit.SECONDS);
+            jdbc.update("DELETE FROM ledger_entries WHERE transaction_id IN (SELECT id FROM transaction_requests WHERE user_id=?)",user);
+            jdbc.update("DELETE FROM transaction_requests WHERE user_id=?",user);
+            jdbc.update("DELETE FROM bank_accounts WHERE customer_id IN (SELECT id FROM customers WHERE user_id=?)",user);
+            jdbc.update("DELETE FROM customers WHERE user_id=?",user);
+            jdbc.update("DELETE FROM bank_users WHERE id=?",user);
+        }
+    }
+
+    @Test void concurrentRecoveryPreparationSettlementAndCancellationRemainAtomic() throws Exception {
+        String email=UUID.randomUUID()+"@example.invalid";
+        jdbc.update("INSERT INTO bank_users(email,password_hash) VALUES (?,?)",email,"test");
+        long user=jdbc.queryForObject("SELECT id FROM bank_users WHERE email=?",Long.class,email);
+        var pool=java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            jdbc.update("INSERT INTO customers(user_id,full_name,date_of_birth,phone,address,pan_ciphertext,aadhaar_ciphertext) VALUES (?,'Test','1990-01-01','000','Test','test','test')",user);
+            long customer=jdbc.queryForObject("SELECT id FROM customers WHERE user_id=?",Long.class,user);
+            long source=account(customer,"ACTIVE","100.00");
+            long target=account(customer,"ACTIVE","0.00");
+            String number=jdbc.queryForObject("SELECT account_number FROM bank_accounts WHERE id=?",String.class,target);
+            var payment=new NumberTransferController.Request(source,number,new BigDecimal("25.00"));
+            var prepareStart=new java.util.concurrent.CountDownLatch(1);
+            var a=pool.submit(()->{
+                assertTrue(prepareStart.await(10,java.util.concurrent.TimeUnit.SECONDS));
+                return recovery.prepare(user,"prepare-a",payment);
+            });
+            var b=pool.submit(()->{
+                assertTrue(prepareStart.await(10,java.util.concurrent.TimeUnit.SECONDS));
+                return recovery.prepare(user,"prepare-b",payment);
+            });
+            prepareStart.countDown();
+            String key=a.get(30,java.util.concurrent.TimeUnit.SECONDS).key();
+            assertEquals(key,b.get(30,java.util.concurrent.TimeUnit.SECONDS).key());
+            assertEquals(1,recovery.list(user).size());
+
+            var race=new java.util.concurrent.CountDownLatch(1);
+            var send=pool.submit(()->{
+                assertTrue(race.await(10,java.util.concurrent.TimeUnit.SECONDS));
+                try{return service.execute(user,LedgerService.Operation.TRANSFER,source,target,payment.amount(),key).transactionId();}
+                catch(ResponseStatusException ex){assertEquals(409,ex.getStatusCode().value());return null;}
+            });
+            var cancel=pool.submit(()->{
+                assertTrue(race.await(10,java.util.concurrent.TimeUnit.SECONDS));
+                try{recovery.close(user,key,true);return true;}
+                catch(ResponseStatusException ex){assertEquals(409,ex.getStatusCode().value());return false;}
+            });
+            race.countDown();
+            Long committed=send.get(30,java.util.concurrent.TimeUnit.SECONDS);
+            boolean cancelled=cancel.get(30,java.util.concurrent.TimeUnit.SECONDS);
+            assertEquals(cancelled,committed==null);
+            if(cancelled){
+                var blocked=assertThrows(ResponseStatusException.class,()->service.execute(user,LedgerService.Operation.TRANSFER,source,target,payment.amount(),key));
+                assertEquals(409,blocked.getStatusCode().value());
+            } else {
+                assertEquals(committed,service.transferReceipt(user,source,number,payment.amount(),key).transactionId());
+                recovery.close(user,key,false);
+            }
+            // Two simultaneous submissions of another reserved payment produce one receipt and two postings.
+            var duplicate=new NumberTransferController.Request(source,number,new BigDecimal("10.00"));
+            String second=recovery.prepare(user,"duplicate",duplicate).key();
+            var duplicateStart=new java.util.concurrent.CountDownLatch(1);
+            java.util.concurrent.Callable<Long> submit=()->{
+                assertTrue(duplicateStart.await(10,java.util.concurrent.TimeUnit.SECONDS));
+                return service.execute(user,LedgerService.Operation.TRANSFER,source,target,duplicate.amount(),second).transactionId();
+            };
+            var first=pool.submit(submit);
+            var secondSend=pool.submit(submit);
+            duplicateStart.countDown();
+            long id=first.get(30,java.util.concurrent.TimeUnit.SECONDS);
+            assertEquals(id,secondSend.get(30,java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(id,service.transferReceipt(user,source,number,duplicate.amount(),second).transactionId());
+            recovery.close(user,second,false);
+            BigDecimal total=cancelled?new BigDecimal("10.00"):new BigDecimal("35.00");
+            assertEquals(new BigDecimal("100.00").subtract(total),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,source));
+            assertEquals(total,jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,target));
+            assertEquals(total.negate(),jdbc.queryForObject("SELECT SUM(amount) FROM ledger_entries WHERE account_id=?",BigDecimal.class,source));
+            assertEquals(total,jdbc.queryForObject("SELECT SUM(amount) FROM ledger_entries WHERE account_id=?",BigDecimal.class,target));
+            assertEquals(cancelled?1L:2L,jdbc.queryForObject("SELECT COUNT(*) FROM transaction_requests WHERE user_id=?",Long.class,user));
+            assertEquals(2L,jdbc.queryForObject("SELECT COUNT(*) FROM ledger_entries WHERE transaction_id=?",Long.class,id));
+            assertTrue(recovery.list(user).isEmpty());
+        } finally {
+            pool.shutdownNow();
+            pool.awaitTermination(30,java.util.concurrent.TimeUnit.SECONDS);
+            jdbc.update("DELETE FROM transfer_recovery WHERE user_id=?",user);
             jdbc.update("DELETE FROM ledger_entries WHERE transaction_id IN (SELECT id FROM transaction_requests WHERE user_id=?)",user);
             jdbc.update("DELETE FROM transaction_requests WHERE user_id=?",user);
             jdbc.update("DELETE FROM bank_accounts WHERE customer_id IN (SELECT id FROM customers WHERE user_id=?)",user);

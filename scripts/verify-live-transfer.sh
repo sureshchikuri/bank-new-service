@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# This script is deliberately confined to the private CI workflow's disposable database.
+[[ "${BANK_TEST_TRANSFER_ENABLED:-}" == true && "${BANK_DB_URL:-}" == jdbc:mysql://127.0.0.1:3306/bank_live_test\?* ]]
+[[ -n "${MYSQL_CONTAINER:-}" && -n "${GITHUB_ACTIONS:-}" ]]
+work=$(mktemp -d)
+chmod 700 "$work"
+backend_pid=""
+frontend_pid=""
+cleanup() {
+  if [[ -n "$frontend_pid" ]]; then kill "$frontend_pid" 2>/dev/null || true; wait "$frontend_pid" 2>/dev/null || true; fi
+  if [[ -n "$backend_pid" ]]; then kill "$backend_pid" 2>/dev/null || true; wait "$backend_pid" 2>/dev/null || true; fi
+  rm -rf "$work"
+}
+trap cleanup EXIT
+export BANK_JWT_SECRET="$(openssl rand -base64 32)"
+export BANK_KYC_KEY="$(openssl rand -base64 32)"
+export BANK_TEST_TRANSFER_PASSWORD="$(openssl rand -hex 24)"
+echo "::add-mask::$BANK_TEST_TRANSFER_PASSWORD"
+hash="$(htpasswd -bnBC 12 bank "$BANK_TEST_TRANSFER_PASSWORD" | cut -d: -f2)"
+# Apache emits $2y$ BCrypt hashes; Spring Security accepts this format.
+[[ "$hash" == '$2'* ]]
+mapfile -t jars < <(find target -maxdepth 1 -name '*.jar' ! -name '*-sources.jar' ! -name '*-javadoc.jar')
+[[ "${#jars[@]}" -eq 1 ]]
+java -jar "${jars[0]}" > "$work/backend.log" 2>&1 &
+backend_pid=$!
+ready=false
+for _ in $(seq 1 90); do
+  if curl --silent --fail --max-time 3 http://127.0.0.1:8080/actuator/health/readiness >/dev/null; then ready=true; break; fi
+  if ! kill -0 "$backend_pid" 2>/dev/null; then break; fi
+  sleep 2
+done
+if [[ "$ready" != true ]]; then echo "Disposable backend failed readiness"; exit 1; fi
+# Only enabled synthetic identities are seeded. KYC, accounts, funding and transfer use real HTTP APIs.
+docker exec -i "$MYSQL_CONTAINER" mysql -ubank_test -pci-test-only bank_live_test <<SQL
+INSERT INTO bank_users(email,password_hash,role,enabled) VALUES
+('browser-customer@example.invalid','$hash','CUSTOMER',true),
+('browser-admin@example.invalid','$hash','ADMIN',true);
+SQL
+(cd bank-frontend && exec npm run dev -- --host 127.0.0.1) > "$work/frontend.log" 2>&1 &
+frontend_pid=$!
+ready=false
+for _ in $(seq 1 60); do
+  if curl --silent --fail --max-time 3 http://127.0.0.1:5173/ >/dev/null; then ready=true; break; fi
+  if ! kill -0 "$frontend_pid" 2>/dev/null; then break; fi
+  sleep 1
+done
+if [[ "$ready" != true ]]; then echo "Disposable frontend failed readiness"; exit 1; fi
+(cd bank-frontend && npm run e2e:live -- transfer.spec.ts)
+echo "Real transfer recovery and ledger reconciliation verified"
