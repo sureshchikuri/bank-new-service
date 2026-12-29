@@ -14,13 +14,21 @@ import org.springframework.security.web.SecurityFilterChain;
 @EnableMethodSecurity
 public class SecurityConfiguration {
     @Bean
-    SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+    SecurityFilterChain securityFilterChain(HttpSecurity http,
+        @org.springframework.beans.factory.annotation.Value("${bank.local-cors:false}") boolean localCors) throws Exception {
         var roles = new JwtGrantedAuthoritiesConverter();
         roles.setAuthoritiesClaimName("roles");
         roles.setAuthorityPrefix("ROLE_");
         var converter = new JwtAuthenticationConverter();
         converter.setJwtGrantedAuthoritiesConverter(roles);
+        var cors = new org.springframework.web.cors.CorsConfiguration();
+        cors.setAllowedOrigins(java.util.List.of("http://localhost:5173"));
+        cors.setAllowedMethods(java.util.List.of("GET", "POST", "PATCH", "OPTIONS"));
+        cors.setAllowedHeaders(java.util.List.of("Authorization", "Content-Type", "Idempotency-Key", "Accept"));
+        var source = new org.springframework.web.cors.UrlBasedCorsConfigurationSource();
+        if (localCors) source.registerCorsConfiguration("/api/**", cors);
         return http
+            .cors(c -> c.configurationSource(source))
             .addFilterBefore(new AuthRateLimitFilter(),
                 org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter.class)
             .csrf(csrf -> csrf.disable())
