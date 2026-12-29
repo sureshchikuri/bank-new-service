@@ -51,6 +51,8 @@ springdoc:
 
 # Opt-in operator redaction. No automatic deletion or legal-policy assumption.
 bank:
+  monitoring:
+    enabled: ${BANK_MONITORING_ENABLED:false}
   transfer-recovery:
     retention:
       enabled: ${BANK_TRANSFER_RECOVERY_RETENTION_ENABLED:false}

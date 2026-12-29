@@ -34,9 +34,11 @@ class FraudReviewHttpTest {
         mvc.perform(get("/api/admin/fraud-alerts").with(jwt().jwt(j->j.subject("42")).authorities(new SimpleGrantedAuthority("ROLE_CUSTOMER")))).andExpect(status().isForbidden());
         mvc.perform(post("/api/admin/fraud-alerts/7/review?outcome=ESCALATED").with(csrf()).with(jwt().jwt(j->j.subject("42")).authorities(new SimpleGrantedAuthority("ROLE_CUSTOMER")))).andExpect(status().isForbidden());
         verifyNoInteractions(service);
-        when(service.list(42L,0L,50)).thenReturn(List.of());
+        when(service.list(42L,0L,50,null)).thenReturn(List.of());
         mvc.perform(get("/api/admin/fraud-alerts").with(jwt().jwt(j->j.subject("42")).authorities(new SimpleGrantedAuthority("ROLE_ADMIN")))).andExpect(status().isOk());
         mvc.perform(post("/api/admin/fraud-alerts/7/review?outcome=ESCALATED").with(csrf()).with(jwt().jwt(j->j.subject("42")).authorities(new SimpleGrantedAuthority("ROLE_ADMIN")))).andExpect(status().isNoContent());
+        mvc.perform(get("/api/admin/fraud-alerts?status=OPEN").with(jwt().jwt(j->j.subject("42")).authorities(new SimpleGrantedAuthority("ROLE_ADMIN")))).andExpect(status().isOk());
+        verify(service).list(42L,0L,50,FraudReviewService.ReviewStatus.OPEN);
         verify(service).review(42L,7L,FraudReviewService.Outcome.ESCALATED);
     }
 }

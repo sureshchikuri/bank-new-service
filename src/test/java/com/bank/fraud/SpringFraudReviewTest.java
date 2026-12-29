@@ -28,7 +28,7 @@ class SpringFraudReviewTest {
     @Autowired JdbcTemplate jdbc;
     private long user(String role){
         String email=UUID.randomUUID()+"@example.test";
-        jdbc.update("INSERT INTO bank_users(email,password_hash,role) VALUES (?,?,?)",email,"test",role);
+        jdbc.update("INSERT INTO bank_users(email,password_hash,role,enabled) VALUES (?,?,?,true)",email,"test",role);
         return jdbc.queryForObject("SELECT id FROM bank_users WHERE email=?",Long.class,email);
     }
     @Test void competingReviewsAndReplay() throws Exception {
@@ -39,6 +39,8 @@ class SpringFraudReviewTest {
         try {
             assertEquals(403,assertThrows(ResponseStatusException.class,()->reviews.list(customer,0,50)).getStatusCode().value());
             assertEquals(id,reviews.list(a,id-1,1).getFirst().id());
+            assertEquals(id,reviews.list(a,id-1,1,FraudReviewService.ReviewStatus.OPEN).getFirst().id());
+            assertTrue(reviews.list(a,id-1,1,FraudReviewService.ReviewStatus.ESCALATED).stream().noneMatch(alert->alert.id()==id));
             var gate=new CyclicBarrier(2);
             var first=pool.submit(()->{gate.await(10,TimeUnit.SECONDS);return decide(a,id,FraudReviewService.Outcome.DISMISSED);});
             var second=pool.submit(()->{gate.await(10,TimeUnit.SECONDS);return decide(b,id,FraudReviewService.Outcome.ESCALATED);});

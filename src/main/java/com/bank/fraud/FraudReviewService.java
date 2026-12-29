@@ -11,18 +11,23 @@ import org.springframework.web.server.ResponseStatusException;
 public class FraudReviewService {
     private final JdbcTemplate jdbc;
     public FraudReviewService(JdbcTemplate jdbc){this.jdbc=jdbc;}
+    public enum ReviewStatus {OPEN,DISMISSED,ESCALATED}
     public enum Outcome {DISMISSED,ESCALATED}
     public record Alert(long id,long transactionId,long accountId,String rule,BigDecimal amount,String status){}
     private void admin(long actor){
-        if(actor<=0 || jdbc.query("SELECT id FROM bank_users WHERE id=? AND role='ADMIN'",(rs,n)->rs.getLong(1),actor).isEmpty())
+        if(actor<=0 || jdbc.query("SELECT id FROM bank_users WHERE id=? AND role='ADMIN' AND enabled=true",(rs,n)->rs.getLong(1),actor).isEmpty())
             throw new ResponseStatusException(HttpStatus.FORBIDDEN);
     }
     @Transactional(readOnly=true)
     public List<Alert> list(long actor,long afterId,int limit){
+        return list(actor,afterId,limit,null);
+    }
+    @Transactional(readOnly=true)
+    public List<Alert> list(long actor,long afterId,int limit,ReviewStatus status){
         admin(actor);
         if(afterId<0 || limit<1 || limit>100)throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
-        return jdbc.query("SELECT id,transaction_id,account_id,rule_code,observed_amount,review_status FROM fraud_alerts WHERE id>? ORDER BY id LIMIT ?",
-            (rs,n)->new Alert(rs.getLong(1),rs.getLong(2),rs.getLong(3),rs.getString(4),rs.getBigDecimal(5),rs.getString(6)),afterId,limit);
+        return jdbc.query("SELECT id,transaction_id,account_id,rule_code,observed_amount,review_status FROM fraud_alerts WHERE id>? AND (? IS NULL OR review_status=?) ORDER BY id LIMIT ?",
+            (rs,n)->new Alert(rs.getLong(1),rs.getLong(2),rs.getLong(3),rs.getString(4),rs.getBigDecimal(5),rs.getString(6)),afterId,status==null?null:status.name(),status==null?null:status.name(),limit);
     }
     @Transactional
     public void review(long actor,long id,Outcome outcome){
