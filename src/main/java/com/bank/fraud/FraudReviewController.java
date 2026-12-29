@@ -20,8 +20,8 @@ public class FraudReviewController {
         catch(NumberFormatException e){throw new ResponseStatusException(HttpStatus.FORBIDDEN);}
     }
     @GetMapping
-    public List<FraudReviewService.Alert> list(@AuthenticationPrincipal Jwt jwt,@RequestParam(defaultValue="0") long afterId,@RequestParam(defaultValue="50") int limit){
-        return service.list(actor(jwt),afterId,limit);
+    public List<FraudReviewService.Alert> list(@AuthenticationPrincipal Jwt jwt,@RequestParam(defaultValue="0") long afterId,@RequestParam(defaultValue="50") int limit,@RequestParam(required=false) FraudReviewService.ReviewStatus status){
+        return service.list(actor(jwt),afterId,limit,status);
     }
     @PostMapping("/{id}/review")
     @ResponseStatus(HttpStatus.NO_CONTENT)

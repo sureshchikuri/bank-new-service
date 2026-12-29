@@ -23,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 @EnabledIfEnvironmentVariable(named="BANK_TEST_DB_URL",matches="jdbc:mysql:.*")
-@SpringBootTest(classes=BankApplication.class, properties={"management.health.mail.enabled=false","bank.card.issuance.enabled=true","bank.card.lifecycle.enabled=true","bank.card.debit-purchase.enabled=true","bank.card.credit.enabled=true","bank.card.query.enabled=true","bank.fixed-deposit.premature-closure.enabled=true","bank.loan.application.enabled=true","bank.loan.decision.enabled=true","bank.loan.disbursement.enabled=true","bank.loan.repayment.enabled=true","bank.loan.query.enabled=true","bank.transfer-recovery.retention.enabled=true","bank.transfer-recovery.retention.days=1"})
+@SpringBootTest(classes=BankApplication.class, properties={"bank.monitoring.enabled=true","bank.audit.query.enabled=true","bank.fraud.review.enabled=true","management.health.mail.enabled=false","bank.card.issuance.enabled=true","bank.card.lifecycle.enabled=true","bank.card.debit-purchase.enabled=true","bank.card.credit.enabled=true","bank.card.query.enabled=true","bank.fixed-deposit.premature-closure.enabled=true","bank.loan.application.enabled=true","bank.loan.decision.enabled=true","bank.loan.disbursement.enabled=true","bank.loan.repayment.enabled=true","bank.loan.query.enabled=true","bank.transfer-recovery.retention.enabled=true","bank.transfer-recovery.retention.days=1"})
 @AutoConfigureMockMvc
 class CoreBankingWorkflowTest {
     @DynamicPropertySource static void properties(DynamicPropertyRegistry r){
@@ -96,6 +96,7 @@ class CoreBankingWorkflowTest {
         mvc.perform(get("/api/accounts/"+a+"/statement").header("Authorization",customer).param("from","2000-01-01T00:00:00Z").param("to","2199-01-01T00:00:00Z")).andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(3));
         assertEquals(0L,jdbc.queryForObject("SELECT COUNT(*) FROM (SELECT transaction_id FROM ledger_entries WHERE transaction_id IN (SELECT transaction_id FROM ledger_entries WHERE account_id IN (?,?)) GROUP BY transaction_id HAVING SUM(amount)<>0 OR COUNT(*)<>2) x",Long.class,a,b));
 
+        verifyMonitoring(admin,customer,a,b);
         long owner=jdbc.queryForObject("SELECT id FROM bank_users WHERE email=?",Long.class,email);
         long debit=id(mvc.perform(post("/api/admin/cards").header("Authorization",admin).header("Idempotency-Key",UUID.randomUUID().toString()).contentType("application/json")
             .content("{\"ownerId\":"+owner+",\"accountId\":"+a+",\"type\":\"DEBIT\",\"dailyLimit\":500,\"creditLimit\":0}")).andExpect(status().isOk()));
@@ -368,5 +369,50 @@ class CoreBankingWorkflowTest {
         assertTrue(reconciliation.differences(credit-1,1).stream().noneMatch(d->d.cardId()==credit));
         assertEquals(0,new BigDecimal("50.00").compareTo(jdbc.queryForObject("SELECT outstanding FROM bank_cards WHERE id=?",BigDecimal.class,credit)));
         // Committed fixtures intentionally remain in the disposable CI database.
+    }
+    private void verifyMonitoring(String admin,String customer,long a,long b) throws Exception {
+        String accounts="/api/admin/monitoring/accounts", transactions="/api/admin/monitoring/transactions";
+        for(String endpoint:java.util.List.of(accounts,transactions)){
+            mvc.perform(get(endpoint)).andExpect(status().isUnauthorized());
+            mvc.perform(get(endpoint).header("Authorization",customer)).andExpect(status().isForbidden());
+            mvc.perform(get(endpoint).header("Authorization",admin).param("limit","101")).andExpect(status().isBadRequest());
+            mvc.perform(get(endpoint).header("Authorization",admin).param("afterId","-1")).andExpect(status().isBadRequest());
+        }
+        mvc.perform(get(accounts).header("Authorization",admin).param("afterId",Long.toString(a-1)).param("limit","1"))
+            .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].id").value((int)a))
+            .andExpect(jsonPath("$[0].recordedBalance").value("600.00")).andExpect(jsonPath("$[0].difference").value("0.00"))
+            .andExpect(jsonPath("$[0].status").value("MATCHED")).andExpect(jsonPath("$[0].accountNumber").doesNotExist());
+        mvc.perform(get(accounts).header("Authorization",admin).param("afterId",Long.toString(a)).param("limit","1"))
+            .andExpect(status().isOk()).andExpect(jsonPath("$[0].id").value((int)b));
+        long tx=jdbc.queryForObject("SELECT MAX(transaction_id) FROM ledger_entries WHERE account_id=?",Long.class,b);
+        mvc.perform(get(transactions).header("Authorization",admin).param("afterId",Long.toString(tx-1)).param("limit","1"))
+            .andExpect(status().isOk()).andExpect(jsonPath("$[0].id").value((int)tx))
+            .andExpect(jsonPath("$[0].postingCount").value(2)).andExpect(jsonPath("$[0].netAmount").value("0.00"))
+            .andExpect(jsonPath("$[0].debitTotal").value("300.00")).andExpect(jsonPath("$[0].status").value("MATCHED"))
+            .andExpect(jsonPath("$[0].idempotencyKey").doesNotExist());
+        // A synthetic request with no postings is a discrepancy rather than a false match.
+        String incompleteKey=UUID.randomUUID().toString();
+        jdbc.update("INSERT INTO transaction_requests(user_id,idempotency_key,request_hash) SELECT user_id,?,? FROM transaction_requests WHERE id=?",
+            incompleteKey,"0".repeat(64),tx);
+        long incomplete=jdbc.queryForObject("SELECT id FROM transaction_requests WHERE idempotency_key=?",Long.class,incompleteKey);
+        try {
+            mvc.perform(get(transactions).header("Authorization",admin).param("afterId",Long.toString(incomplete-1)).param("limit","1"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].postingCount").value(0))
+                .andExpect(jsonPath("$[0].status").value("DISCREPANCY"));
+        } finally { jdbc.update("DELETE FROM transaction_requests WHERE id=?",incomplete); }
+        // Simulate a balance discrepancy only in the disposable integration database.
+        jdbc.update("UPDATE bank_accounts SET balance=balance+0.01 WHERE id=?",a);
+        try {
+            mvc.perform(get(accounts).header("Authorization",admin).param("afterId",Long.toString(a-1)).param("limit","1"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].difference").value("0.01"))
+                .andExpect(jsonPath("$[0].status").value("DISCREPANCY"));
+        } finally { jdbc.update("UPDATE bank_accounts SET balance=balance-0.01 WHERE id=?",a); }
+        mvc.perform(get("/api/admin/audit-events").header("Authorization",admin).param("action","LEDGER_POSTED"))
+            .andExpect(status().isOk()).andExpect(jsonPath("$[0].action").value("LEDGER_POSTED"));
+        mvc.perform(get("/api/admin/fraud-alerts").header("Authorization",admin).param("status","OPEN"))
+            .andExpect(status().isOk());
+        mvc.perform(get("/api/admin/fraud-alerts").header("Authorization",admin).param("status","INVALID"))
+            .andExpect(status().isBadRequest());
     }
 }

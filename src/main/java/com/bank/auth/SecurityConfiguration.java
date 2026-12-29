@@ -74,7 +74,8 @@ public class SecurityConfiguration {
                     "/api/admin/cheques/pending",
                     "/api/admin/audit-events",
                     "/api/admin/fraud-alerts",
-                    "/api/admin/reports/*").hasRole("ADMIN")
+                    "/api/admin/reports/*",
+                    "/api/admin/monitoring/*").hasRole("ADMIN")
                 .requestMatchers(HttpMethod.GET,
                     "/api/cheque-books",
                     "/api/cheques",

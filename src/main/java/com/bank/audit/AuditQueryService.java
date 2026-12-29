@@ -16,7 +16,7 @@ public class AuditQueryService {
     public List<Event> history(long admin,Long actor,String action,long afterId,int limit){
         if(admin<=0 || afterId<0 || limit<1 || limit>100 || (actor!=null && actor<=0)
             || (action!=null && !action.matches("[A-Z_]{1,40}")))throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
-        if(jdbc.query("SELECT id FROM bank_users WHERE id=? AND role='ADMIN'",(rs,n)->rs.getLong(1),admin).isEmpty())
+        if(jdbc.query("SELECT id FROM bank_users WHERE id=? AND role='ADMIN' AND enabled=true",(rs,n)->rs.getLong(1),admin).isEmpty())
             throw new ResponseStatusException(HttpStatus.FORBIDDEN);
         return jdbc.query("""
             SELECT id,actor_user_id,action_code,resource_type,resource_id,occurred_at FROM audit_events
