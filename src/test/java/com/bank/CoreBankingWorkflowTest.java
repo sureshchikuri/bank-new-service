@@ -67,8 +67,21 @@ class CoreBankingWorkflowTest {
         long profile=id(mvc.perform(post("/api/customers/me").header("Authorization",customer).contentType("application/json")
             .content("{\"fullName\":\"Test Customer\",\"dateOfBirth\":\"1990-01-01\",\"phone\":\"9999999999\",\"address\":\"Test\",\"pan\":\"AAAAA0000A\",\"aadhaar\":\"200000000000\"}")).andExpect(status().isCreated()));
         mvc.perform(post("/api/accounts").header("Authorization",customer).contentType("application/json").content("{\"type\":\"SAVINGS\"}")).andExpect(status().isForbidden());
+
+        for(String queue : java.util.List.of("customers","accounts","cheques","loans")){
+            String url="/api/admin/"+queue+"/pending";
+            mvc.perform(get(url).header("Authorization",customer)).andExpect(status().isForbidden());
+            mvc.perform(get(url).header("Authorization",admin).param("limit","101")).andExpect(status().isBadRequest());
+        }
+        mvc.perform(get("/api/admin/customers/pending").header("Authorization",admin).param("afterId",String.valueOf(profile-1)))
+            .andExpect(status().isOk()).andExpect(jsonPath("$[0].id").value((int)profile))
+            .andExpect(jsonPath("$[0].pan").doesNotExist()).andExpect(jsonPath("$[0].aadhaar").doesNotExist());
         mvc.perform(post("/api/admin/customers/"+profile+"/kyc").header("Authorization",admin).contentType("application/json").content("{\"decision\":\"VERIFIED\"}")).andExpect(status().isOk());
         long a=id(mvc.perform(post("/api/accounts").header("Authorization",customer).contentType("application/json").content("{\"type\":\"SAVINGS\"}")).andExpect(status().isCreated()));
+
+        mvc.perform(get("/api/admin/accounts/pending").header("Authorization",admin).param("status","ACTIVE").param("afterId",String.valueOf(a-1)))
+            .andExpect(status().isOk()).andExpect(jsonPath("$[0].id").value((int)a))
+            .andExpect(jsonPath("$[0].accountNumber").doesNotExist());
         long b=id(mvc.perform(post("/api/accounts").header("Authorization",customer).contentType("application/json").content("{\"type\":\"CURRENT\"}")).andExpect(status().isCreated()));
         String deposit="{\"accountId\":"+a+",\"amount\":1000}", withdraw="{\"accountId\":"+a+",\"amount\":100}";
         String key=UUID.randomUUID().toString();
@@ -107,6 +120,10 @@ class CoreBankingWorkflowTest {
         String application="{\"accountId\":"+a+",\"type\":\"PERSONAL\",\"principal\":2000,\"tenureMonths\":2}";
         String loanKey=UUID.randomUUID().toString();
         long loan=id(mvc.perform(post("/api/loans").header("Authorization",customer).header("Idempotency-Key",loanKey).contentType("application/json").content(application)).andExpect(status().isCreated()));
+
+        mvc.perform(get("/api/admin/loans/pending").header("Authorization",admin).param("afterId",String.valueOf(loan-1)))
+            .andExpect(status().isOk()).andExpect(jsonPath("$[0].id").value((int)loan))
+            .andExpect(jsonPath("$[0].emi").isNumber());
         for (String resource : java.util.List.of("/api/cards", "/api/loans")) {
             mvc.perform(get(resource).header("Authorization", admin)).andExpect(status().isForbidden());
             mvc.perform(get(resource).header("Authorization", customer).param("limit","101")).andExpect(status().isBadRequest());
@@ -154,6 +171,9 @@ class CoreBankingWorkflowTest {
         mvc.perform(get("/api/cheques").header("Authorization",customer)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(4));
         long cleared=leaves.get(0), insufficient=leaves.get(1), returned=leaves.get(2), stopped=leaves.get(3);
         for(long cheque:new long[]{cleared,insufficient,returned})mvc.perform(post("/api/cheques/"+cheque+"/present").header("Authorization",admin)).andExpect(status().isNoContent());
+
+        mvc.perform(get("/api/admin/cheques/pending").header("Authorization",admin).param("afterId",String.valueOf(cleared-1)))
+            .andExpect(status().isOk()).andExpect(jsonPath("$[0].id").value((int)cleared));
         for(int i=0;i<2;i++)mvc.perform(post("/api/cheques/"+cleared+"/clear").header("Authorization",admin).contentType("application/json").content("{\"amount\":100}")).andExpect(status().isOk());
         assertEquals(new BigDecimal("250.00"),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,a));
         mvc.perform(post("/api/cheques/"+insufficient+"/clear").header("Authorization",admin).contentType("application/json").content("{\"amount\":251}")).andExpect(status().isConflict());

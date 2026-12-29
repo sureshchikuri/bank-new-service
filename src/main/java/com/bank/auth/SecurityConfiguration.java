@@ -64,6 +64,10 @@ public class SecurityConfiguration {
                     "/api/admin/cards/*/authorize-reset",
                     "/api/admin/fraud-alerts/*/review").hasRole("ADMIN")
                 .requestMatchers(HttpMethod.GET,
+                    "/api/admin/customers/pending",
+                    "/api/admin/accounts/pending",
+                    "/api/admin/loans/pending",
+                    "/api/admin/cheques/pending",
                     "/api/admin/audit-events",
                     "/api/admin/fraud-alerts",
                     "/api/admin/reports/*").hasRole("ADMIN")
