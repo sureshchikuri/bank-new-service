@@ -39,7 +39,7 @@ public class TransferRecoveryService {
             SELECT idempotency_key,source_account_id,destination_number,amount,state FROM transfer_recovery
             WHERE user_id=? AND idempotency_key=?
             """,(rs,n)->new Stored(new Recovery(rs.getString(1),rs.getLong(2),rs.getString(3),
-                rs.getBigDecimal(4).toPlainString()),rs.getString(5)),owner,key);
+                rs.getBigDecimal(4)==null?null:rs.getBigDecimal(4).toPlainString()),rs.getString(5)),owner,key);
     }
     private boolean hasPosting(long owner,String key) {
         return !jdbc.queryForList("SELECT id FROM transaction_requests WHERE user_id=? AND idempotency_key=?",
@@ -57,7 +57,7 @@ public class TransferRecoveryService {
         var keyed=byKey(owner,key);
         if(!keyed.isEmpty()) {
             var existing=keyed.getFirst();
-            if(!existing.payment().equals(candidate) || !existing.state().equals("OPEN")) throw error(HttpStatus.CONFLICT);
+            if(!existing.state().equals("OPEN") || !existing.payment().equals(candidate)) throw error(HttpStatus.CONFLICT);
             return existing.payment();
         }
         if(hasPosting(owner,key)) throw error(HttpStatus.CONFLICT);
@@ -103,6 +103,6 @@ public class TransferRecoveryService {
             var p=stored.payment();
             ledger.transferReceipt(owner,p.sourceAccountId(),p.destinationAccountNumber(),new BigDecimal(p.amount()),key);
         }
-        jdbc.update("UPDATE transfer_recovery SET state=? WHERE user_id=? AND idempotency_key=?",state,owner,key);
+        jdbc.update("UPDATE transfer_recovery SET state=?,closed_at=CURRENT_TIMESTAMP(6) WHERE user_id=? AND idempotency_key=?",state,owner,key);
     }
 }

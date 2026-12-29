@@ -23,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 @EnabledIfEnvironmentVariable(named="BANK_TEST_DB_URL",matches="jdbc:mysql:.*")
-@SpringBootTest(classes=BankApplication.class, properties={"management.health.mail.enabled=false","bank.card.issuance.enabled=true","bank.card.lifecycle.enabled=true","bank.card.debit-purchase.enabled=true","bank.card.credit.enabled=true","bank.card.query.enabled=true","bank.fixed-deposit.premature-closure.enabled=true","bank.loan.application.enabled=true","bank.loan.decision.enabled=true","bank.loan.disbursement.enabled=true","bank.loan.repayment.enabled=true","bank.loan.query.enabled=true"})
+@SpringBootTest(classes=BankApplication.class, properties={"management.health.mail.enabled=false","bank.card.issuance.enabled=true","bank.card.lifecycle.enabled=true","bank.card.debit-purchase.enabled=true","bank.card.credit.enabled=true","bank.card.query.enabled=true","bank.fixed-deposit.premature-closure.enabled=true","bank.loan.application.enabled=true","bank.loan.decision.enabled=true","bank.loan.disbursement.enabled=true","bank.loan.repayment.enabled=true","bank.loan.query.enabled=true","bank.transfer-recovery.retention.enabled=true","bank.transfer-recovery.retention.days=1"})
 @AutoConfigureMockMvc
 class CoreBankingWorkflowTest {
     @DynamicPropertySource static void properties(DynamicPropertyRegistry r){
@@ -37,6 +37,7 @@ class CoreBankingWorkflowTest {
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper json;
     @Autowired JdbcTemplate jdbc;
+    @Autowired org.springframework.security.oauth2.jwt.JwtEncoder encoder;
     @Autowired com.bank.deposit.FixedDepositMaturityService maturity;
     @Autowired com.bank.card.CreditCardReconciliationService reconciliation;
     @MockitoBean JavaMailSender mail;
@@ -237,6 +238,16 @@ class CoreBankingWorkflowTest {
         mvc.perform(get(recovery)).andExpect(status().isUnauthorized());
         mvc.perform(post(recovery+"/acknowledge").header("Authorization",customer).header("Idempotency-Key",paymentKey))
             .andExpect(status().isNotFound());
+        // A genuinely expired signed token cannot recover or send a payment.
+        var expiredAt=java.time.Instant.now().minusSeconds(120);
+        var expiredClaims=org.springframework.security.oauth2.jwt.JwtClaimsSet.builder().issuer("bank-new-service")
+            .subject(Long.toString(owner)).issuedAt(expiredAt.minusSeconds(900)).expiresAt(expiredAt)
+            .claim("roles",java.util.List.of("CUSTOMER")).build();
+        String expired="Bearer "+encoder.encode(org.springframework.security.oauth2.jwt.JwtEncoderParameters.from(
+            org.springframework.security.oauth2.jwt.JwsHeader.with(org.springframework.security.oauth2.jose.jws.MacAlgorithm.HS256).build(),expiredClaims)).getTokenValue();
+        mvc.perform(get(recovery).header("Authorization",expired)).andExpect(status().isUnauthorized());
+        mvc.perform(post("/api/transactions/transfer-by-number").header("Authorization",expired).header("Idempotency-Key",paymentKey)
+            .contentType("application/json").content(byNumber)).andExpect(status().isUnauthorized());
         long paymentId=0;
         for(int i=0;i<2;i++){
             long id=json.readTree(mvc.perform(post("/api/transactions/transfer-by-number").header("Authorization",customer)
@@ -295,6 +306,39 @@ class CoreBankingWorkflowTest {
         mvc.perform(get(recovery).header("Authorization",newLogin)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
         assertEquals(sourceAfter,jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,a));
         assertEquals(targetAfter,jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,target));
+        // Verify transactional audit metadata and idempotent redaction without removing key fences.
+        long recoveredId=jdbc.queryForObject("SELECT id FROM transfer_recovery WHERE user_id=? AND idempotency_key=?",Long.class,owner,paymentKey);
+        long cancelledId=jdbc.queryForObject("SELECT id FROM transfer_recovery WHERE user_id=? AND idempotency_key=?",Long.class,owner,cancelledKey);
+        assertEquals(java.util.List.of("RECOVERY_PREPARED","RECOVERY_ACKNOWLEDGED"),jdbc.queryForList(
+            "SELECT action_code FROM audit_events WHERE resource_type='TRANSFER_RECOVERY' AND resource_id=? ORDER BY id",String.class,recoveredId));
+        assertEquals(java.util.List.of("RECOVERY_PREPARED","RECOVERY_CANCELLED"),jdbc.queryForList(
+            "SELECT action_code FROM audit_events WHERE resource_type='TRANSFER_RECOVERY' AND resource_id=? ORDER BY id",String.class,cancelledId));
+        String redact="/api/admin/transfer-recovery/redact";
+        mvc.perform(post(redact).header("Authorization",customer)).andExpect(status().isForbidden());
+        mvc.perform(post(redact)).andExpect(status().isUnauthorized());
+        mvc.perform(post(redact).header("Authorization",admin)).andExpect(status().isOk()).andExpect(jsonPath("$.redacted").value(0));
+        jdbc.update("UPDATE transfer_recovery SET closed_at=TIMESTAMPADD(DAY,-2,CURRENT_TIMESTAMP(6)) WHERE id IN (?,?)",recoveredId,cancelledId);
+        String openKey=UUID.randomUUID().toString();
+        mvc.perform(post(recovery).header("Authorization",newLogin).header("Idempotency-Key",openKey)
+            .contentType("application/json").content(byNumber)).andExpect(status().isOk());
+        mvc.perform(post(redact).header("Authorization",admin)).andExpect(status().isOk()).andExpect(jsonPath("$.redacted").value(2));
+        mvc.perform(post(redact).header("Authorization",admin)).andExpect(status().isOk()).andExpect(jsonPath("$.redacted").value(0));
+        assertEquals(2L,jdbc.queryForObject("SELECT COUNT(*) FROM transfer_recovery WHERE id IN (?,?) AND amount IS NULL AND destination_number IS NULL AND redacted_at IS NOT NULL",Long.class,recoveredId,cancelledId));
+        assertEquals(2L,jdbc.queryForObject("SELECT COUNT(*) FROM audit_events WHERE actor_user_id=? AND action_code='RECOVERY_REDACTED' AND resource_type='TRANSFER_RECOVERY' AND resource_id IN (?,?)",Long.class,adminId,recoveredId,cancelledId));
+        mvc.perform(get(recovery).header("Authorization",newLogin)).andExpect(status().isOk()).andExpect(jsonPath("$[0].key").value(openKey))
+            .andExpect(jsonPath("$[0].amount").value("1.00"));
+        mvc.perform(post(recovery+"/cancel").header("Authorization",newLogin).header("Idempotency-Key",openKey)).andExpect(status().isNoContent());
+        mvc.perform(post(recovery+"/cancel").header("Authorization",newLogin).header("Idempotency-Key",cancelledKey)).andExpect(status().isNoContent());
+        mvc.perform(post(recovery+"/acknowledge").header("Authorization",newLogin).header("Idempotency-Key",paymentKey)).andExpect(status().isNoContent());
+        mvc.perform(post("/api/transactions/transfer-by-number").header("Authorization",newLogin)
+            .header("Idempotency-Key",cancelledKey).contentType("application/json").content(byNumber)).andExpect(status().isConflict());
+        mvc.perform(post("/api/transactions/transfer-by-number").header("Authorization",newLogin)
+            .header("Idempotency-Key",paymentKey).contentType("application/json").content(wrongAmount)).andExpect(status().isConflict());
+        var replay=json.readTree(mvc.perform(post("/api/transactions/transfer-by-number").header("Authorization",newLogin)
+            .header("Idempotency-Key",paymentKey).contentType("application/json").content(byNumber))
+            .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        assertEquals(paymentId,replay.get("transactionId").asLong());
+        assertEquals(sourceAfter,jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,a));
         assertEquals(before.add(BigDecimal.ONE),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,target));
         mvc.perform(post("/api/transactions/transfer-by-number").header("Authorization",admin)
             .header("Idempotency-Key",paymentKey).contentType("application/json").content(byNumber)).andExpect(status().isForbidden());

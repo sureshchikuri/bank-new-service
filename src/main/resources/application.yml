@@ -48,3 +48,10 @@ springdoc:
     enabled: false
   swagger-ui:
     enabled: false
+
+# Opt-in operator redaction. No automatic deletion or legal-policy assumption.
+bank:
+  transfer-recovery:
+    retention:
+      enabled: ${BANK_TRANSFER_RECOVERY_RETENTION_ENABLED:false}
+      days: ${BANK_TRANSFER_RECOVERY_RETENTION_DAYS:90}
