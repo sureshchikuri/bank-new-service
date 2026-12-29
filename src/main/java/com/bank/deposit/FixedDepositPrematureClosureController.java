@@ -22,12 +22,22 @@ public class FixedDepositPrematureClosureController {
     @PostMapping("/{id}/premature-closure")
     public FixedDepositPrematureClosureService.Receipt close(@AuthenticationPrincipal Jwt jwt,
             @PathVariable("id") long id){
+        return closure.close(owner(jwt,id),id,LocalDate.now(ZoneId.of("Asia/Kolkata")));
+    }
+
+    @GetMapping("/{id}/closure-preview")
+    public FixedDepositPrematureClosureService.Preview preview(@AuthenticationPrincipal Jwt jwt,
+            @PathVariable("id") long id){
+        return closure.preview(owner(jwt,id),id,LocalDate.now(ZoneId.of("Asia/Kolkata")));
+    }
+
+    private long owner(Jwt jwt, long id){
         long userId;
         try {
             userId=Long.parseLong(jwt.getSubject());
             if(userId<=0)throw new NumberFormatException();
         } catch(NumberFormatException e){throw new ResponseStatusException(HttpStatus.FORBIDDEN);}
         if(id<=0)throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
-        return closure.close(userId,id,LocalDate.now(ZoneId.of("Asia/Kolkata")));
+        return userId;
     }
 }

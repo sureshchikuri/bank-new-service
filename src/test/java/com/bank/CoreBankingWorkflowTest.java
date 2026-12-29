@@ -119,6 +119,10 @@ class CoreBankingWorkflowTest {
         jdbc.update("UPDATE loan_product_policies SET approval_status='APPROVED',approved_by=?,approved_at=CURRENT_TIMESTAMP WHERE policy_version=?",adminId,policy);
         String application="{\"accountId\":"+a+",\"type\":\"PERSONAL\",\"principal\":2000,\"tenureMonths\":2}";
         String loanKey=UUID.randomUUID().toString();
+
+        mvc.perform(post("/api/loans/preview").header("Authorization",customer).contentType("application/json")
+            .content("{\"type\":\"PERSONAL\",\"principal\":2000,\"tenureMonths\":2}"))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.emi").value(1000.0));
         long loan=id(mvc.perform(post("/api/loans").header("Authorization",customer).header("Idempotency-Key",loanKey).contentType("application/json").content(application)).andExpect(status().isCreated()));
 
         mvc.perform(get("/api/admin/loans/pending").header("Authorization",admin).param("afterId",String.valueOf(loan-1)))
@@ -151,9 +155,19 @@ class CoreBankingWorkflowTest {
         jdbc.update("INSERT INTO fixed_deposit_rate_bands(rate_card_id,minimum_days,maximum_days,annual_rate) VALUES (?,7,365,5.0000)",rateCard);
         jdbc.update("UPDATE fixed_deposit_rate_cards SET approval_status='APPROVED',approved_by=?,approved_at=CURRENT_TIMESTAMP WHERE id=?",adminId,rateCard);
         String fdKey=UUID.randomUUID().toString(), fdRequest="{\"accountId\":"+a+",\"principal\":1000,\"tenureDays\":30}";
+
+        String previewBody="{\"principal\":1000,\"tenureDays\":30}";
+        mvc.perform(post("/api/fixed-deposits/preview").header("Authorization",admin).contentType("application/json").content(previewBody))
+            .andExpect(status().isForbidden());
+        mvc.perform(post("/api/fixed-deposits/preview").header("Authorization",customer).contentType("application/json").content(previewBody))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.annualRate").value(5.0)).andExpect(jsonPath("$.maturityAmount").isNumber());
         long fd=id(mvc.perform(post("/api/fixed-deposits").header("Authorization",customer).header("Idempotency-Key",fdKey).contentType("application/json").content(fdRequest)).andExpect(status().isCreated()));
         assertEquals(fd,id(mvc.perform(post("/api/fixed-deposits").header("Authorization",customer).header("Idempotency-Key",fdKey).contentType("application/json").content(fdRequest)).andExpect(status().isCreated())));
         assertEquals(new BigDecimal("1350.00"),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,a));
+
+        mvc.perform(get("/api/fixed-deposits/"+fd+"/closure-preview").header("Authorization",customer))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.penalty").value(0.0)).andExpect(jsonPath("$.payout").value(1000.0));
+        assertEquals("ACTIVE",jdbc.queryForObject("SELECT status FROM fixed_deposits WHERE id=?",String.class,fd));
         for(int i=0;i<2;i++)mvc.perform(post("/api/fixed-deposits/"+fd+"/premature-closure").header("Authorization",customer)).andExpect(status().isOk()).andExpect(jsonPath("$.amount").value(1000));
         assertEquals("CLOSED_EARLY",jdbc.queryForObject("SELECT status FROM fixed_deposits WHERE id=?",String.class,fd));
         for(int n=1;n<=2;n++)for(int i=0;i<2;i++)mvc.perform(post("/api/loans/"+loan+"/installments/"+n+"/pay").header("Authorization",customer)).andExpect(status().isOk());
