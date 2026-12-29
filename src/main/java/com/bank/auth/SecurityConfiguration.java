@@ -72,6 +72,8 @@ public class SecurityConfiguration {
                     "/api/cheques",
                     "/api/fixed-deposits",
                     "/api/fixed-deposits/*",
+                    "/api/loans",
+                    "/api/cards",
                     "/api/loans/*",
                     "/api/loans/*/installments",
                     "/api/cards/*",
