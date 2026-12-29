@@ -210,8 +210,39 @@ class CoreBankingWorkflowTest {
         assertEquals(expectedPayout,settlement.amount());
         assertEquals("REDEEMED",jdbc.queryForObject("SELECT status FROM fixed_deposits WHERE id=?",String.class,matured));
         assertEquals(new BigDecimal("250.00").add(expectedPayout),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,a));
+        String recipientEmail=UUID.randomUUID()+"@example.test";
+        jdbc.update("INSERT INTO bank_users(email,password_hash,role,enabled) VALUES (?,?,'CUSTOMER',true)",recipientEmail,new BCryptPasswordEncoder(12).encode(PASSWORD));
+        String recipient=login(recipientEmail);
+        long recipientProfile=id(mvc.perform(post("/api/customers/me").header("Authorization",recipient).contentType("application/json")
+            .content("{\"fullName\":\"Test Customer\",\"dateOfBirth\":\"1990-01-01\",\"phone\":\"8888888888\",\"address\":\"Test\",\"pan\":\"BBBBB0000B\",\"aadhaar\":\"300000000000\"}")).andExpect(status().isCreated()));
+        mvc.perform(post("/api/admin/customers/"+recipientProfile+"/kyc").header("Authorization",admin).contentType("application/json").content("{\"decision\":\"VERIFIED\"}")).andExpect(status().isOk());
+        long target=id(mvc.perform(post("/api/accounts").header("Authorization",recipient).contentType("application/json").content("{\"type\":\"SAVINGS\"}")).andExpect(status().isCreated()));
+        String number=jdbc.queryForObject("SELECT account_number FROM bank_accounts WHERE id=?",String.class,target);
+        String byNumber=json.writeValueAsString(java.util.Map.of("sourceAccountId",a,"destinationAccountNumber",number,"amount",1));
+        String paymentKey=UUID.randomUUID().toString();
+        var before=jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,target);
+        for(int i=0;i<2;i++)mvc.perform(post("/api/transactions/transfer-by-number").header("Authorization",customer)
+            .header("Idempotency-Key",paymentKey).contentType("application/json").content(byNumber))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.transactionId").isNumber());
+        assertEquals(before.add(BigDecimal.ONE),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,target));
+        mvc.perform(post("/api/transactions/transfer-by-number").header("Authorization",admin)
+            .header("Idempotency-Key",paymentKey).contentType("application/json").content(byNumber)).andExpect(status().isForbidden());
+
+        mvc.perform(post("/api/transactions/transfer-by-number").header("Authorization",recipient)
+            .header("Idempotency-Key",UUID.randomUUID().toString()).contentType("application/json").content(byNumber)).andExpect(status().isNotFound());
+        String cardPath="/api/cards/"+debit;
+        mvc.perform(post(cardPath+"/pin").header("Authorization",customer).contentType("application/json")
+            .content(json.writeValueAsString(java.util.Map.of("currentPin","0000","pin","1234")))).andExpect(status().isForbidden());
+        assertEquals(1,jdbc.queryForObject("SELECT failed_pin_attempts FROM bank_cards WHERE id=?",Integer.class,debit));
+        mvc.perform(post(cardPath+"/pin").header("Authorization",customer).contentType("application/json")
+            .content(json.writeValueAsString(java.util.Map.of("currentPin","4321","pin","1234")))).andExpect(status().isNoContent());
+        mvc.perform(post(cardPath+"/daily-limit").header("Authorization",customer).contentType("application/json")
+            .content(json.writeValueAsString(java.util.Map.of("currentPin","1234","dailyLimit",400)))).andExpect(status().isNoContent());
+        mvc.perform(post(cardPath+"/daily-limit").header("Authorization",customer).contentType("application/json")
+            .content(json.writeValueAsString(java.util.Map.of("currentPin","1234","dailyLimit",600)))).andExpect(status().isConflict());
+        assertEquals(new BigDecimal("400.00"),jdbc.queryForObject("SELECT daily_limit FROM bank_cards WHERE id=?",BigDecimal.class,debit));
         // Reconcile both accounts from their complete posting history (opened at zero).
-        for(long account:new long[]{a,b}){
+        for(long account:new long[]{a,b,target}){
             BigDecimal balance=jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,account);
             BigDecimal postings=jdbc.queryForObject("SELECT COALESCE(SUM(amount),0) FROM ledger_entries WHERE account_id=?",BigDecimal.class,account);
             assertEquals(0,balance.compareTo(postings));

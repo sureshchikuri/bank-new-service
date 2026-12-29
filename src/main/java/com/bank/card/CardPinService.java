@@ -85,4 +85,30 @@ public class CardPinService {
         jdbc.update("UPDATE bank_cards SET status='INACTIVE',pin_hash=NULL,failed_pin_attempts=0,version=version+1 WHERE id=?",card);
         audit(admin,card,"CARD_RESET_AUTHORIZED");
     }
+
+    @Transactional
+    public Result changePin(long user, long card, String current, String replacement) {
+        validate(replacement);
+        if (replacement.equals(current)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        Result result = verify(user,card,current);
+        if (result != Result.VERIFIED) return result;
+        jdbc.update("UPDATE bank_cards SET pin_hash=?,version=version+1 WHERE id=?",encoder.encode(replacement),card);
+        audit(user,card,"CARD_PIN_CHANGED");
+        return result;
+    }
+
+    @Transactional
+    public Result reduceLimit(long user, long card, String current, java.math.BigDecimal limit) {
+        if (limit == null || limit.signum() <= 0 || limit.scale() > 2)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        Result result = verify(user,card,current);
+        if (result != Result.VERIFIED) return result;
+        if (jdbc.update("""
+                UPDATE bank_cards SET daily_limit=?,version=version+1
+                WHERE id=? AND daily_limit>?
+                """,limit,card,limit) != 1)
+            throw new ResponseStatusException(HttpStatus.CONFLICT);
+        audit(user,card,"CARD_LIMIT_REDUCED");
+        return result;
+    }
 }

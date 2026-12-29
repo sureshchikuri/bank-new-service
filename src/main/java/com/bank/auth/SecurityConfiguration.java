@@ -47,7 +47,7 @@ public class SecurityConfiguration {
                 .requestMatchers("/api/admin/customers/*/kyc").hasRole("ADMIN")
                 .requestMatchers("/api/accounts", "/api/accounts/*").hasRole("CUSTOMER")
                 .requestMatchers("/api/admin/accounts/*/status").hasRole("ADMIN")
-                .requestMatchers(HttpMethod.POST,"/api/transactions/transfer").hasRole("CUSTOMER")
+                .requestMatchers(HttpMethod.POST,"/api/transactions/transfer","/api/transactions/transfer-by-number").hasRole("CUSTOMER")
                 .requestMatchers(HttpMethod.POST,"/api/admin/cash/deposit","/api/admin/cash/withdraw").hasRole("ADMIN")
                 .requestMatchers(HttpMethod.GET,"/api/accounts/*/statement").hasRole("CUSTOMER")
                 .requestMatchers(HttpMethod.POST,
@@ -94,6 +94,8 @@ public class SecurityConfiguration {
                     "/api/loans/*/installments/*/pay",
                     "/api/cards/*/activate",
                     "/api/cards/*/block",
+                    "/api/cards/*/pin",
+                    "/api/cards/*/daily-limit",
                     "/api/cards/*/debit-purchases",
                     "/api/cards/*/credit-purchases",
                     "/api/cards/*/credit-repayments").hasRole("CUSTOMER")
