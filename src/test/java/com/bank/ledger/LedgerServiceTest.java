@@ -29,6 +29,10 @@ class LedgerServiceTest {
         when(em.createNativeQuery("SELECT id FROM bank_users WHERE id = :id FOR UPDATE")).thenReturn(query);
         when(query.setParameter("id",1L)).thenReturn(query);
         when(query.getResultList()).thenReturn(List.of(1L));
+        Query recovery=mock(Query.class);
+        when(em.createNativeQuery("SELECT state FROM transfer_recovery WHERE user_id=:user AND idempotency_key=:key\n")).thenReturn(recovery);
+        when(recovery.setParameter(anyString(),any())).thenReturn(recovery);
+        when(recovery.getResultList()).thenReturn(List.of());
         String hash=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
             .digest("TRANSFER:10:20:5.00".getBytes(StandardCharsets.UTF_8)));
         TransactionRequest prior=new TransactionRequest(1L,"key",hash);

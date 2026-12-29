@@ -113,6 +113,22 @@ public class LedgerService {
         // Serialize requests for a principal before acquiring account locks.
         if(em.createNativeQuery("SELECT id FROM bank_users WHERE id = :id FOR UPDATE").setParameter("id",userId).getResultList().isEmpty())
             throw error(HttpStatus.FORBIDDEN);
+        // Recovery reservations are serialized by the same user lock. A cancelled key
+        // cannot settle later, even when an earlier browser request arrives late.
+        var recovery=em.createNativeQuery("""
+            SELECT state FROM transfer_recovery WHERE user_id=:user AND idempotency_key=:key
+            """).setParameter("user",userId).setParameter("key",key).getResultList();
+        if(!recovery.isEmpty()) {
+            if("CANCELLED".equals(recovery.getFirst()) || operation!=Operation.TRANSFER || !internalPurpose.isEmpty())
+                throw error(HttpStatus.CONFLICT);
+            var matching=em.createNativeQuery("""
+                SELECT r.id FROM transfer_recovery r JOIN bank_accounts dest ON dest.account_number=r.destination_number
+                WHERE r.user_id=:user AND r.idempotency_key=:key AND r.source_account_id=:source
+                    AND dest.id=:target AND r.amount=:amount
+                """).setParameter("user",userId).setParameter("key",key).setParameter("source",accountId)
+                .setParameter("target",destination).setParameter("amount",amount).getResultList();
+            if(matching.isEmpty()) throw error(HttpStatus.CONFLICT);
+        }
         String fingerprint=fingerprint(internalPurpose,operation,accountId,destination,amount);
         var prior=requests.findByUserIdAndKey(userId,key);
         if(prior.isPresent()){
