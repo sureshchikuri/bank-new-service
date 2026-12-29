@@ -221,9 +221,43 @@ class CoreBankingWorkflowTest {
         String byNumber=json.writeValueAsString(java.util.Map.of("sourceAccountId",a,"destinationAccountNumber",number,"amount",1));
         String paymentKey=UUID.randomUUID().toString();
         var before=jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,target);
-        for(int i=0;i<2;i++)mvc.perform(post("/api/transactions/transfer-by-number").header("Authorization",customer)
-            .header("Idempotency-Key",paymentKey).contentType("application/json").content(byNumber))
-            .andExpect(status().isOk()).andExpect(jsonPath("$.transactionId").isNumber());
+        String lookup="/api/transactions/transfer-status";
+        mvc.perform(post(lookup).header("Authorization",customer).header("Idempotency-Key",paymentKey)
+            .contentType("application/json").content(byNumber)).andExpect(status().isNotFound());
+        long paymentId=0;
+        for(int i=0;i<2;i++){
+            long id=json.readTree(mvc.perform(post("/api/transactions/transfer-by-number").header("Authorization",customer)
+                .header("Idempotency-Key",paymentKey).contentType("application/json").content(byNumber))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString()).get("transactionId").asLong();
+            assertTrue(id>0);
+            if(i==0) paymentId=id; else assertEquals(paymentId,id);
+        }
+        var sourceAfter=jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,a);
+        var targetAfter=jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,target);
+        String decimalBody=json.writeValueAsString(java.util.Map.of("sourceAccountId",a,"destinationAccountNumber",number,"amount","1.00"));
+        for(int i=0;i<2;i++){
+            var recovered=json.readTree(mvc.perform(post(lookup).header("Authorization",customer)
+                .header("Idempotency-Key",paymentKey).contentType("application/json").content(decimalBody))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+            assertEquals(1,recovered.size());
+            assertEquals(paymentId,recovered.get("transactionId").asLong());
+        }
+        mvc.perform(post(lookup).header("Authorization",customer).header("Idempotency-Key",UUID.randomUUID().toString())
+            .contentType("application/json").content(byNumber)).andExpect(status().isNotFound());
+        String wrongAmount=json.writeValueAsString(java.util.Map.of("sourceAccountId",a,"destinationAccountNumber",number,"amount",2));
+        mvc.perform(post(lookup).header("Authorization",customer).header("Idempotency-Key",paymentKey)
+            .contentType("application/json").content(wrongAmount)).andExpect(status().isNotFound());
+        mvc.perform(post(lookup).header("Authorization",recipient).header("Idempotency-Key",paymentKey)
+            .contentType("application/json").content(byNumber)).andExpect(status().isNotFound());
+        mvc.perform(post(lookup).header("Authorization",admin).header("Idempotency-Key",paymentKey)
+            .contentType("application/json").content(byNumber)).andExpect(status().isForbidden());
+        mvc.perform(post(lookup).contentType("application/json").header("Idempotency-Key",paymentKey)
+            .content(byNumber)).andExpect(status().isUnauthorized());
+        mvc.perform(post(lookup).header("Authorization",customer).contentType("application/json").content(byNumber))
+            .andExpect(status().isBadRequest());
+        assertEquals(sourceAfter,jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,a));
+        assertEquals(targetAfter,jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,target));
+        assertEquals(2L,jdbc.queryForObject("SELECT COUNT(*) FROM ledger_entries WHERE transaction_id=?",Long.class,paymentId));
         assertEquals(before.add(BigDecimal.ONE),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,target));
         mvc.perform(post("/api/transactions/transfer-by-number").header("Authorization",admin)
             .header("Idempotency-Key",paymentKey).contentType("application/json").content(byNumber)).andExpect(status().isForbidden());
