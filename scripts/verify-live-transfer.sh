@@ -35,6 +35,7 @@ if [[ "$ready" != true ]]; then echo "Disposable backend failed readiness"; exit
 docker exec -i "$MYSQL_CONTAINER" mysql -ubank_test -pci-test-only bank_live_test <<SQL
 INSERT INTO bank_users(email,password_hash,role,enabled) VALUES
 ('browser-customer@example.invalid','$hash','CUSTOMER',true),
+('load-customer@example.invalid','$hash','CUSTOMER',true),
 ('browser-admin@example.invalid','$hash','ADMIN',true);
 SQL
 (cd bank-frontend && exec npm run dev -- --host 127.0.0.1) > "$work/frontend.log" 2>&1 &
@@ -48,3 +49,4 @@ done
 if [[ "$ready" != true ]]; then echo "Disposable frontend failed readiness"; exit 1; fi
 (cd bank-frontend && npm run e2e:live -- transfer.spec.ts)
 echo "Real transfer recovery and ledger reconciliation verified"
+python3 scripts/verify-http-load.py

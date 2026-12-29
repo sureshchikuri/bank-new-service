@@ -17,6 +17,10 @@ spring:
     url: ${BANK_DB_URL:jdbc:mysql://localhost:3306/bank}
     username: ${BANK_DB_USER:bank}
     password: ${BANK_DB_PASSWORD}
+    hikari:
+      maximum-pool-size: ${BANK_DB_POOL_MAX:10}
+      minimum-idle: ${BANK_DB_POOL_MIN_IDLE:2}
+      connection-timeout: ${BANK_DB_POOL_TIMEOUT_MS:30000}
   jpa:
     open-in-view: false
     hibernate:
@@ -51,6 +55,8 @@ springdoc:
 
 # Opt-in operator redaction. No automatic deletion or legal-policy assumption.
 bank:
+  operations:
+    enabled: ${BANK_OPERATIONS_ENABLED:false}
   monitoring:
     enabled: ${BANK_MONITORING_ENABLED:false}
   transfer-recovery:

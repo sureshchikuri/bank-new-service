@@ -33,6 +33,10 @@ jobs:
       SERVER_ADDRESS: 127.0.0.1
       BANK_TEST_TRANSFER_ENABLED: "true"
       BANK_MONITORING_ENABLED: "true"
+      BANK_OPERATIONS_ENABLED: "true"
+      BANK_DB_POOL_MAX: "8"
+      BANK_DB_POOL_MIN_IDLE: "2"
+      BANK_DB_POOL_TIMEOUT_MS: "5000"
       BANK_AUDIT_QUERY_ENABLED: "true"
       BANK_FRAUD_REVIEW_ENABLED: "true"
     steps:
@@ -42,7 +46,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: sureshchikuri/bank-frontend
-          ref: e283f9682201ea0b15e115aa06f89a259c44d81b
+          ref: 6916ba7e6e506b2dfd893c32de8daf51dbf30ccf
           path: bank-frontend
           persist-credentials: false
       - uses: actions/setup-java@v6
