@@ -25,6 +25,8 @@ if ("com.bank.ledger.SpringLedgerIntegrationTest", "concurrentRecoveryPreparatio
     raise SystemExit("Concurrent transfer recovery regression did not execute")
 if ("com.bank.ledger.SpringLedgerIntegrationTest", "concurrentBidirectionalLoadPreservesLedgerAndAuditPagination") not in passed_cases:
     raise SystemExit("Concurrent ledger load regression did not execute")
+if ("com.bank.ledger.SpringLedgerIntegrationTest", "persistentReconciliationResumesAcrossBatchesAndRecordsDiscrepancies") not in passed_cases:
+    raise SystemExit("Persistent reconciliation regression did not execute")
 if missing or totals["failures"] or totals["errors"]:
     raise SystemExit(f"Regression gate failed; missing successful suites: {sorted(missing)}")
 print("Required real database integration suites executed successfully")
