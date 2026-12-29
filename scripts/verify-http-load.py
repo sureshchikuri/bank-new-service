@@ -141,3 +141,22 @@ assert http["requests"] - before >= len(jobs) + len(stress)
 assert http["serverErrors"] == 0 and http["clientErrors"] >= 17 and http["meanMs"] >= 0
 assert after["pool"]["maximum"] == 8 and after["pool"]["total"] <= 8
 print(f"HTTP_LEDGER_VERIFIED unique={len(receipts)} stressSettled={len(winners)} stressRejected={20-len(winners)} reconciledAccounts={len(accounts)} httpObserved={http['requests']-before} poolMaximum={after['pool']['maximum']}", flush=True)
+
+# Start another run after the browser's small run. Verify all batches and persisted report.
+runs_path="/admin/reconciliation/runs"
+request(runs_path, expected=(401,))
+request(runs_path, first, expected=(403,))
+previous=read(runs_path, admin)[0]
+assert previous["phase"] == "COMPLETE"
+def advance(expected_id, start_new):
+    return post(f"/admin/reconciliation/advance?expectedRunId={expected_id}&startNew={str(start_new).lower()}",admin,{})
+run=advance(previous["id"],True)
+run_id=run["id"]
+for _ in range(10):
+    if run["phase"]=="COMPLETE":break
+    run=advance(run_id,False)
+assert run["phase"]=="COMPLETE" and run["transactionsChecked"]>=131 and run["accountsChecked"]==3
+assert run["discrepancies"]==0 and read(f"/admin/reconciliation/runs/{run_id}/findings",admin)==[]
+assert read(runs_path,admin)[0]["id"]==run_id
+request(f"/admin/reconciliation/advance?expectedRunId={previous['id']}&startNew=true",admin,{},expected=(409,))
+print(f"PERSISTENT_RECONCILIATION accounts={run['accountsChecked']} transactions={run['transactionsChecked']} discrepancies={run['discrepancies']}",flush=True)

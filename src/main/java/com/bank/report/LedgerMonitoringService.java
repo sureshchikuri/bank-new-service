@@ -33,12 +33,16 @@ public class LedgerMonitoringService {
     @Transactional(readOnly=true)
     public List<TransactionCheck> transactions(long admin, long afterId, int limit) {
         authorize(admin,afterId,limit);
+        return scanTransactions(afterId,Long.MAX_VALUE,limit);
+    }
+
+    List<TransactionCheck> scanTransactions(long afterId,long ceiling,int limit) {
         return jdbc.query("""
             SELECT t.id,t.created_at,COUNT(l.id),COALESCE(SUM(l.amount),0),
               COALESCE(SUM(CASE WHEN l.amount<0 THEN -l.amount ELSE 0 END),0),
               SUM(CASE WHEN l.amount>0 THEN 1 ELSE 0 END),
               SUM(CASE WHEN l.amount<0 THEN 1 ELSE 0 END)
-            FROM (SELECT id,created_at FROM transaction_requests WHERE id>? ORDER BY id LIMIT ?) t
+            FROM (SELECT id,created_at FROM transaction_requests WHERE id>? AND id<=? ORDER BY id LIMIT ?) t
             LEFT JOIN ledger_entries l ON l.transaction_id=t.id
             GROUP BY t.id,t.created_at ORDER BY t.id
             """,(rs,n)->{
@@ -47,16 +51,20 @@ public class LedgerMonitoringService {
                 boolean matched=count==2 && net.signum()==0 && rs.getInt(6)==1 && rs.getInt(7)==1;
                 return new TransactionCheck(rs.getLong(1),rs.getTimestamp(2).toInstant(),count,
                     decimal(rs.getBigDecimal(5)),decimal(net),status(matched));
-            },afterId,limit);
+            },afterId,ceiling,limit);
     }
 
     @Transactional(readOnly=true)
     public List<AccountCheck> accounts(long admin, long afterId, int limit) {
         authorize(admin,afterId,limit);
+        return scanAccounts(afterId,Long.MAX_VALUE,limit);
+    }
+
+    List<AccountCheck> scanAccounts(long afterId,long ceiling,int limit) {
         return jdbc.query("""
             SELECT a.id,a.status,a.balance,
               COALESCE((SELECT SUM(l.amount) FROM ledger_entries l WHERE l.account_id=a.id),0)
-            FROM (SELECT id,status,balance FROM bank_accounts WHERE id>? ORDER BY id LIMIT ?) a
+            FROM (SELECT id,status,balance FROM bank_accounts WHERE id>? AND id<=? ORDER BY id LIMIT ?) a
             ORDER BY a.id
             """,(rs,n)->{
                 BigDecimal balance=rs.getBigDecimal(3), ledger=rs.getBigDecimal(4);

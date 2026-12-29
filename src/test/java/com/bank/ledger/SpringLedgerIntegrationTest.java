@@ -27,7 +27,7 @@ class SpringLedgerIntegrationTest {
     @EnableAutoConfiguration
     @EntityScan(basePackageClasses={BankAccount.class,Customer.class,LedgerEntry.class})
     @EnableJpaRepositories(basePackages={"com.bank.account","com.bank.customer","com.bank.ledger"})
-    @Import({LedgerService.class,TransferRecoveryService.class,com.bank.report.LedgerMonitoringService.class,com.bank.audit.AuditQueryService.class})
+    @Import({LedgerService.class,TransferRecoveryService.class,com.bank.report.LedgerMonitoringService.class,com.bank.audit.AuditQueryService.class,com.bank.report.ReconciliationService.class})
     static class Config {}
     @DynamicPropertySource static void database(DynamicPropertyRegistry r){
         r.add("spring.datasource.url",()->System.getenv("BANK_TEST_DB_URL"));
@@ -39,6 +39,7 @@ class SpringLedgerIntegrationTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired com.bank.report.LedgerMonitoringService monitoring;
     @Autowired com.bank.audit.AuditQueryService audits;
+    @Autowired com.bank.report.ReconciliationService reconciliation;
     @Test void frozenDestinationRollsBackSourceDebit(){
         String email=UUID.randomUUID()+"@example.invalid";
         jdbc.update("INSERT INTO bank_users(email,password_hash) VALUES (?,?)",email,"test");
@@ -285,6 +286,72 @@ class SpringLedgerIntegrationTest {
             System.out.printf(java.util.Locale.ROOT,
                 "LEDGER_LOAD workers=8 submissions=64 unique=32 elapsedMs=%.2f submissionsPerSecond=%.2f p50Ms=%.2f p95Ms=%.2f maxMs=%.2f%n",
                 elapsed/1e6,64e9/elapsed,timings.get(31)/1e6,timings.get(60)/1e6,timings.getLast()/1e6);
+        } finally {
+            pool.shutdownNow();
+            assertTrue(pool.awaitTermination(30,java.util.concurrent.TimeUnit.SECONDS));
+            jdbc.update("DELETE FROM ledger_entries WHERE transaction_id IN (SELECT id FROM transaction_requests WHERE user_id IN (?,?,?))",first,second,admin);
+            jdbc.update("DELETE FROM transaction_requests WHERE user_id IN (?,?,?)",first,second,admin);
+            jdbc.update("DELETE FROM bank_accounts WHERE customer_id IN (SELECT id FROM customers WHERE user_id IN (?,?))",first,second);
+            jdbc.update("DELETE FROM customers WHERE user_id IN (?,?)",first,second);
+            jdbc.update("DELETE FROM bank_users WHERE id IN (?,?,?)",first,second,admin);
+        }
+    }
+
+    @Test void persistentReconciliationResumesAcrossBatchesAndRecordsDiscrepancies() throws Exception {
+        long first=syntheticUser("CUSTOMER"), second=syntheticUser("CUSTOMER"), admin=syntheticUser("ADMIN");
+        var pool=java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            long a=syntheticAccount(first),b=syntheticAccount(second);
+            service.cash(admin,LedgerService.Operation.DEPOSIT,a,new BigDecimal("200.00"),"fund-reconciliation");
+            for(int i=0;i<105;i++)service.execute(first,LedgerService.Operation.TRANSFER,a,b,new BigDecimal("1.00"),"reconcile-"+i);
+            jdbc.update("UPDATE bank_accounts SET balance=balance+0.01 WHERE id=?",a);
+            String incomplete="incomplete-"+UUID.randomUUID();
+            jdbc.update("INSERT INTO transaction_requests(user_id,idempotency_key,request_hash) VALUES (?,?,?)",first,incomplete,"0".repeat(64));
+            long bad=jdbc.queryForObject("SELECT id FROM transaction_requests WHERE user_id=? AND idempotency_key=?",Long.class,first,incomplete);
+            assertEquals(403,assertThrows(ResponseStatusException.class,()->reconciliation.advance(first,0,true)).getStatusCode().value());
+            // Scheduled start uses no fabricated administrator ID.
+            reconciliation.advanceScheduled();
+            var run=reconciliation.runs(admin,0,1).getFirst();
+            long id=run.id(),ceiling=run.transactionCeiling();
+            assertTrue(ceiling>=bad);
+            assertEquals(409,assertThrows(ResponseStatusException.class,()->reconciliation.advance(admin,0,true)).getStatusCode().value());
+            long expectedAccounts=jdbc.queryForObject("SELECT COUNT(*) FROM bank_accounts WHERE id<=?",Long.class,run.accountCeiling());
+            long expectedTransactions=jdbc.queryForObject("SELECT COUNT(*) FROM transaction_requests WHERE id<=?",Long.class,ceiling);
+            // A new committed transfer is outside the frozen transaction ID ceiling.
+            long late=service.execute(first,LedgerService.Operation.TRANSFER,a,b,new BigDecimal("1.00"),"after-ceiling").transactionId();
+            assertTrue(late>ceiling);
+            var firstBatch=pool.submit(()->reconciliation.advance(admin,id,false));
+            var secondBatch=pool.submit(()->reconciliation.advance(admin,id,false));
+            firstBatch.get(30,java.util.concurrent.TimeUnit.SECONDS);
+            secondBatch.get(30,java.util.concurrent.TimeUnit.SECONDS);
+            for(int i=0;i<100;i++){
+                run=reconciliation.runs(admin,0,1).getFirst();
+                if(run.completedAt()!=null)break;
+                reconciliation.advance(admin,id,false);
+            }
+            assertEquals("COMPLETE",run.phase());
+            assertEquals(expectedAccounts,run.accountsChecked());
+            assertEquals(expectedTransactions,run.transactionsChecked());
+            assertTrue(run.discrepancies()>=2);
+            var findings=new java.util.ArrayList<com.bank.report.ReconciliationService.Finding>();
+            long cursor=0;
+            for(int page=0;page<100;page++){
+                var rows=reconciliation.findings(admin,id,cursor,10);
+                findings.addAll(rows);
+                if(rows.isEmpty())break;
+                cursor=rows.getLast().id();
+                if(rows.size()<10)break;
+            }
+            assertEquals(run.discrepancies(),findings.size());
+            assertEquals(1,findings.stream().filter(f->f.kind().equals("ACCOUNT") && f.resourceId()==a && f.difference().equals("0.01")).count());
+            assertEquals(1,findings.stream().filter(f->f.kind().equals("TRANSACTION") && f.resourceId()==bad && f.postingCount()==0).count());
+            assertEquals(new BigDecimal("94.01"),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,a));
+            assertEquals(new BigDecimal("106.00"),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,b));
+            // No new run for another scheduled tick or old advance after completion.
+            reconciliation.advanceScheduled();
+            assertEquals(id,reconciliation.runs(admin,0,1).getFirst().id());
+            assertEquals(run,reconciliation.advance(admin,id,false));
+            System.out.printf("RECONCILIATION_VERIFIED accounts=%d transactions=%d findings=%d%n",run.accountsChecked(),run.transactionsChecked(),run.discrepancies());
         } finally {
             pool.shutdownNow();
             assertTrue(pool.awaitTermination(30,java.util.concurrent.TimeUnit.SECONDS));
