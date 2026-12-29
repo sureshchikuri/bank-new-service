@@ -71,6 +71,6 @@ public class LedgerMonitoringService {
                 BigDecimal difference=balance.subtract(ledger);
                 return new AccountCheck(rs.getLong(1),rs.getString(2),decimal(balance),
                     decimal(ledger),decimal(difference),status(difference.signum()==0));
-            },afterId,limit);
+            },afterId,ceiling,limit);
     }
 }
