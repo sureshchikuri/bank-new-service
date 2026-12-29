@@ -118,9 +118,13 @@ public class LedgerService {
         var recovery=em.createNativeQuery("""
             SELECT state FROM transfer_recovery WHERE user_id=:user AND idempotency_key=:key
             """).setParameter("user",userId).setParameter("key",key).getResultList();
+        boolean acknowledged=!recovery.isEmpty() && "ACKNOWLEDGED".equals(recovery.getFirst());
         if(!recovery.isEmpty()) {
             if("CANCELLED".equals(recovery.getFirst()) || operation!=Operation.TRANSFER || !internalPurpose.isEmpty())
                 throw error(HttpStatus.CONFLICT);
+            // Acknowledged records may have had their payload redacted. Only their original
+            // ledger fingerprint can authorize a replay; they can never authorize a new posting.
+            if(!acknowledged) {
             var matching=em.createNativeQuery("""
                 SELECT r.id FROM transfer_recovery r JOIN bank_accounts dest ON dest.account_number=r.destination_number
                 WHERE r.user_id=:user AND r.idempotency_key=:key AND r.source_account_id=:source
@@ -128,6 +132,7 @@ public class LedgerService {
                 """).setParameter("user",userId).setParameter("key",key).setParameter("source",accountId)
                 .setParameter("target",destination).setParameter("amount",amount).getResultList();
             if(matching.isEmpty()) throw error(HttpStatus.CONFLICT);
+            }
         }
         String fingerprint=fingerprint(internalPurpose,operation,accountId,destination,amount);
         var prior=requests.findByUserIdAndKey(userId,key);
@@ -135,6 +140,7 @@ public class LedgerService {
             if(!prior.get().hash.equals(fingerprint)) throw error(HttpStatus.CONFLICT);
             return new Receipt(prior.get().id);
         }
+        if(acknowledged) throw error(HttpStatus.CONFLICT);
         var customer=teller?null:customers.findByUserId(userId).orElseThrow(()->error(HttpStatus.NOT_FOUND));
         BankAccount source;
         BankAccount target=null;
