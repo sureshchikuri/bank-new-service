@@ -18,11 +18,15 @@ public class AuditQueryService {
             || (action!=null && !action.matches("[A-Z_]{1,40}")))throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         if(jdbc.query("SELECT id FROM bank_users WHERE id=? AND role='ADMIN' AND enabled=true",(rs,n)->rs.getLong(1),admin).isEmpty())
             throw new ResponseStatusException(HttpStatus.FORBIDDEN);
-        return jdbc.query("""
-            SELECT id,actor_user_id,action_code,resource_type,resource_id,occurred_at FROM audit_events
-            WHERE id>? AND (? IS NULL OR actor_user_id=?) AND (? IS NULL OR action_code=?)
-            ORDER BY id LIMIT ?
-            """,(rs,n)->new Event(rs.getLong(1),rs.getLong(2),rs.getString(3),rs.getString(4),rs.getLong(5),rs.getTimestamp(6).toInstant()),
-            afterId,actor,actor,action,action,limit);
+        // Build only fixed predicate fragments; bind every input. Avoid optional ORs
+        // so the actor/action keyset indexes are usable by the optimizer.
+        var sql=new StringBuilder("SELECT id,actor_user_id,action_code,resource_type,resource_id,occurred_at FROM audit_events WHERE id>?");
+        var args=new java.util.ArrayList<Object>();
+        args.add(afterId);
+        if(actor!=null){sql.append(" AND actor_user_id=?");args.add(actor);}
+        if(action!=null){sql.append(" AND action_code=?");args.add(action);}
+        sql.append(" ORDER BY id LIMIT ?");
+        args.add(limit);
+        return jdbc.query(sql.toString(),(rs,n)->new Event(rs.getLong(1),rs.getLong(2),rs.getString(3),rs.getString(4),rs.getLong(5),rs.getTimestamp(6).toInstant()),args.toArray());
     }
 }
