@@ -107,6 +107,21 @@ class CoreBankingWorkflowTest {
         String application="{\"accountId\":"+a+",\"type\":\"PERSONAL\",\"principal\":2000,\"tenureMonths\":2}";
         String loanKey=UUID.randomUUID().toString();
         long loan=id(mvc.perform(post("/api/loans").header("Authorization",customer).header("Idempotency-Key",loanKey).contentType("application/json").content(application)).andExpect(status().isCreated()));
+        for (String resource : java.util.List.of("/api/cards", "/api/loans")) {
+            mvc.perform(get(resource).header("Authorization", admin)).andExpect(status().isForbidden());
+            mvc.perform(get(resource).header("Authorization", customer).param("limit","101")).andExpect(status().isBadRequest());
+            mvc.perform(get(resource).header("Authorization", customer).param("afterId","-1")).andExpect(status().isBadRequest());
+        }
+        mvc.perform(get("/api/cards").header("Authorization",customer).param("limit","1"))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1))
+            .andExpect(jsonPath("$[0].id").value((int)debit))
+            .andExpect(jsonPath("$[0].pinHash").doesNotExist())
+            .andExpect(jsonPath("$[0].cardNumber").doesNotExist());
+        mvc.perform(get("/api/cards").header("Authorization",customer).param("afterId",Long.toString(debit)))
+            .andExpect(status().isOk()).andExpect(jsonPath("$[0].id").value((int)credit));
+        mvc.perform(get("/api/loans").header("Authorization",customer))
+            .andExpect(status().isOk()).andExpect(jsonPath("$[0].id").value((int)loan));
+
         assertEquals(loan,id(mvc.perform(post("/api/loans").header("Authorization",customer).header("Idempotency-Key",loanKey).contentType("application/json").content(application)).andExpect(status().isCreated())));
         mvc.perform(post("/api/admin/loans/"+loan+"/approve").header("Authorization",customer)).andExpect(status().isForbidden());
         mvc.perform(post("/api/admin/loans/"+loan+"/approve").header("Authorization",admin)).andExpect(status().isOk());
