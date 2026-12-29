@@ -39,19 +39,31 @@ public class LedgerService {
     // A matching committed reservation proves settlement because postings and the reservation
     // are written atomically. A missing or mismatched reservation proves nothing about failure.
     @Transactional(readOnly=true)
-    public Receipt transferReceipt(long userId,long source,long target,BigDecimal amount,String key) {
-        if(key==null || !key.matches("[A-Za-z0-9_-]{1,80}") || source<=0 || target<=0 || source==target
+    public Receipt transferReceipt(long userId,long source,String destinationNumber,BigDecimal amount,String key) {
+        if(key==null || !key.matches("[A-Za-z0-9_-]{1,80}") || source<=0
+            || destinationNumber==null || !destinationNumber.matches("[0-9]{12}")
             || amount==null || amount.signum()<=0) throw error(HttpStatus.BAD_REQUEST);
         try{amount=amount.setScale(2,RoundingMode.UNNECESSARY);}catch(ArithmeticException e){throw error(HttpStatus.BAD_REQUEST);}
         if(amount.precision()>19) throw error(HttpStatus.BAD_REQUEST);
         var customer=customers.findByUserId(userId).orElseThrow(()->error(HttpStatus.NOT_FOUND));
         var account=accounts.findById(source).orElseThrow(()->error(HttpStatus.NOT_FOUND));
         if(!account.getCustomerId().equals(customer.getId())) throw error(HttpStatus.NOT_FOUND);
+        // Match the destination against the original credit posting, not against arbitrary
+        // account numbers. A key from another operation cannot recover a transfer.
+        var prior=requests.findByUserIdAndKey(userId,key).orElseThrow(()->error(HttpStatus.NOT_FOUND));
+        var targets=em.createNativeQuery("""
+            SELECT dest.id FROM ledger_entries debit
+            JOIN ledger_entries credit ON credit.transaction_id=debit.transaction_id AND credit.posting_number=2
+            JOIN bank_accounts dest ON dest.id=credit.account_id
+            WHERE debit.transaction_id=:transaction AND debit.posting_number=1 AND debit.account_id=:source
+                AND dest.account_number=:number AND dest.id<>:source
+            """).setParameter("transaction",prior.id).setParameter("source",source)
+            .setParameter("number",destinationNumber).getResultList();
+        if(targets.size()!=1) throw error(HttpStatus.NOT_FOUND);
+        long target=((Number)targets.getFirst()).longValue();
         String expected=fingerprint("",Operation.TRANSFER,source,target,amount);
-        // Uniform 404 for no match avoids exposing whether the recipient or the key exists.
-        var prior=requests.findByUserIdAndKey(userId,key);
-        if(prior.isEmpty() || !prior.get().hash.equals(expected)) throw error(HttpStatus.NOT_FOUND);
-        return new Receipt(prior.get().id);
+        if(!prior.hash.equals(expected)) throw error(HttpStatus.NOT_FOUND);
+        return new Receipt(prior.id);
     }
 
     @Transactional

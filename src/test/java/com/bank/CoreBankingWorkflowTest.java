@@ -247,6 +247,12 @@ class CoreBankingWorkflowTest {
         String wrongAmount=json.writeValueAsString(java.util.Map.of("sourceAccountId",a,"destinationAccountNumber",number,"amount",2));
         mvc.perform(post(lookup).header("Authorization",customer).header("Idempotency-Key",paymentKey)
             .contentType("application/json").content(wrongAmount)).andExpect(status().isNotFound());
+        String otherNumber=jdbc.queryForObject("SELECT account_number FROM bank_accounts WHERE id=?",String.class,b);
+        String wrongTarget=json.writeValueAsString(java.util.Map.of("sourceAccountId",a,"destinationAccountNumber",otherNumber,"amount",1));
+        mvc.perform(post(lookup).header("Authorization",customer).header("Idempotency-Key",paymentKey)
+            .contentType("application/json").content(wrongTarget)).andExpect(status().isNotFound());
+        mvc.perform(post(lookup).header("Authorization",customer).header("Idempotency-Key","invalid key")
+            .contentType("application/json").content(wrongTarget)).andExpect(status().isBadRequest());
         mvc.perform(post(lookup).header("Authorization",recipient).header("Idempotency-Key",paymentKey)
             .contentType("application/json").content(byNumber)).andExpect(status().isNotFound());
         mvc.perform(post(lookup).header("Authorization",admin).header("Idempotency-Key",paymentKey)

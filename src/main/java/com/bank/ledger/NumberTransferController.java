@@ -43,8 +43,7 @@ public class NumberTransferController {
     public LedgerService.Receipt status(@AuthenticationPrincipal Jwt jwt,
             @RequestHeader("Idempotency-Key") String key, @Valid @RequestBody Request request) {
         long owner = owner(jwt);
-        long target = resolveTarget(owner, request);
-        return ledger.transferReceipt(owner, request.sourceAccountId(), target, request.amount(), key);
+        return ledger.transferReceipt(owner, request.sourceAccountId(), request.destinationAccountNumber(), request.amount(), key);
     }
 
     private long owner(Jwt jwt) {
