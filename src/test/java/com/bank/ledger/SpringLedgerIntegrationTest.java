@@ -27,7 +27,7 @@ class SpringLedgerIntegrationTest {
     @EnableAutoConfiguration
     @EntityScan(basePackageClasses={BankAccount.class,Customer.class,LedgerEntry.class})
     @EnableJpaRepositories(basePackages={"com.bank.account","com.bank.customer","com.bank.ledger"})
-    @Import({LedgerService.class,TransferRecoveryService.class,com.bank.report.LedgerMonitoringService.class,com.bank.audit.AuditQueryService.class,com.bank.report.ReconciliationService.class})
+    @Import({LedgerService.class,TransferRecoveryService.class,com.bank.report.LedgerMonitoringService.class,com.bank.audit.AuditQueryService.class,com.bank.report.ReconciliationService.class,com.bank.report.ReconciliationReviewService.class,com.bank.report.OperationalAlertQueue.class})
     static class Config {}
     @DynamicPropertySource static void database(DynamicPropertyRegistry r){
         r.add("spring.datasource.url",()->System.getenv("BANK_TEST_DB_URL"));
@@ -40,6 +40,8 @@ class SpringLedgerIntegrationTest {
     @Autowired com.bank.report.LedgerMonitoringService monitoring;
     @Autowired com.bank.audit.AuditQueryService audits;
     @Autowired com.bank.report.ReconciliationService reconciliation;
+    @Autowired com.bank.report.ReconciliationReviewService reviews;
+    @Autowired com.bank.report.OperationalAlertQueue alerts;
     @Test void frozenDestinationRollsBackSourceDebit(){
         String email=UUID.randomUUID()+"@example.invalid";
         jdbc.update("INSERT INTO bank_users(email,password_hash) VALUES (?,?)",email,"test");
@@ -351,6 +353,8 @@ class SpringLedgerIntegrationTest {
             reconciliation.advanceScheduled();
             assertEquals(id,reconciliation.runs(admin,0,1).getFirst().id());
             assertEquals(run,reconciliation.advance(admin,id,false));
+            verifyInvestigationAndAlert(first,admin,id,findings.stream().filter(f->f.kind().equals("ACCOUNT")&&f.resourceId()==a).findFirst().orElseThrow().id());
+            assertEquals(new BigDecimal("94.01"),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,a));
             System.out.printf("RECONCILIATION_VERIFIED accounts=%d transactions=%d findings=%d%n",run.accountsChecked(),run.transactionsChecked(),run.discrepancies());
         } finally {
             pool.shutdownNow();
@@ -361,5 +365,73 @@ class SpringLedgerIntegrationTest {
             jdbc.update("DELETE FROM customers WHERE user_id IN (?,?)",first,second);
             jdbc.update("DELETE FROM bank_users WHERE id IN (?,?,?)",first,second,admin);
         }
+    }
+
+    private void verifyInvestigationAndAlert(long customer,long admin,long run,long finding) throws Exception {
+        var open=com.bank.report.ReconciliationReviewService.Status.OPEN;
+        var investigating=com.bank.report.ReconciliationReviewService.Status.INVESTIGATING;
+        var resolved=com.bank.report.ReconciliationReviewService.Status.RESOLVED;
+        var reason=com.bank.report.ReconciliationReviewService.Reason.RECHECK_MATCHED;
+        assertEquals(403,assertThrows(ResponseStatusException.class,()->reviews.review(customer,finding,open,investigating,null)).getStatusCode().value());
+        assertEquals(409,assertThrows(ResponseStatusException.class,()->reviews.review(admin,finding,open,resolved,reason)).getStatusCode().value());
+        var pool=java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            var a=pool.submit(()->reviews.review(admin,finding,open,investigating,null));
+            var b=pool.submit(()->reviews.review(admin,finding,open,investigating,null));
+            assertEquals(a.get(30,java.util.concurrent.TimeUnit.SECONDS),b.get(30,java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(400,assertThrows(ResponseStatusException.class,()->reviews.review(admin,finding,investigating,resolved,null)).getStatusCode().value());
+            assertEquals(resolved,reviews.review(admin,finding,investigating,resolved,reason).status());
+            assertEquals(409,assertThrows(ResponseStatusException.class,()->reviews.review(admin,finding,open,investigating,null)).getStatusCode().value());
+            assertEquals(2L,jdbc.queryForObject("SELECT COUNT(*) FROM audit_events WHERE resource_type='RECONCILIATION_FINDING' AND resource_id=?",Long.class,finding));
+            var updated=reconciliation.findings(admin,run,finding-1,1).getFirst();
+            assertEquals("RESOLVED",updated.reviewStatus());assertEquals("RECHECK_MATCHED",updated.reviewReason());
+            assertEquals("0.01",updated.difference());
+            assertEquals(1L,jdbc.queryForObject("SELECT COUNT(*) FROM reconciliation_alerts WHERE run_id=?",Long.class,run));
+            assertEquals(403,assertThrows(ResponseStatusException.class,()->alerts.list(customer,0,100)).getStatusCode().value());
+            long alert=jdbc.queryForObject("SELECT id FROM reconciliation_alerts WHERE run_id=?",Long.class,run);
+            var first=pool.submit(()->alerts.claim());
+            var second=pool.submit(()->alerts.claim());
+            var claimA=first.get(30,java.util.concurrent.TimeUnit.SECONDS);
+            var claimB=second.get(30,java.util.concurrent.TimeUnit.SECONDS);
+            assertTrue(claimA.isPresent()!=claimB.isPresent());
+            var old=claimA.orElseGet(claimB::get);
+            assertEquals(alert,old.id());
+            assertTrue(alerts.failed(old));assertTrue(alerts.claim().isEmpty());
+            jdbc.update("UPDATE reconciliation_alerts SET available_at=DATE_SUB(CURRENT_TIMESTAMP(6),INTERVAL 1 SECOND) WHERE id=?",alert);
+            var lease=alerts.claim().orElseThrow();
+            jdbc.update("UPDATE reconciliation_alerts SET lease_until=DATE_SUB(CURRENT_TIMESTAMP(6),INTERVAL 1 SECOND) WHERE id=?",alert);
+            var renewed=alerts.claim().orElseThrow();
+            assertFalse(alerts.sent(lease));assertFalse(alerts.sent(old));assertTrue(alerts.failed(renewed));
+            var mail=org.mockito.Mockito.mock(org.springframework.mail.javamail.JavaMailSender.class);
+            var worker=new com.bank.report.OperationalAlertWorker(alerts,mail,"bank@example.invalid","ops@example.invalid");
+            org.mockito.Mockito.doThrow(new org.springframework.mail.MailSendException("synthetic failure")).doNothing().when(mail).send(org.mockito.ArgumentMatchers.any(org.springframework.mail.SimpleMailMessage.class));
+            jdbc.update("UPDATE reconciliation_alerts SET available_at=DATE_SUB(CURRENT_TIMESTAMP(6),INTERVAL 1 SECOND) WHERE id=?",alert);
+            worker.deliver();
+            assertEquals("PENDING",jdbc.queryForObject("SELECT status FROM reconciliation_alerts WHERE id=?",String.class,alert));
+            jdbc.update("UPDATE reconciliation_alerts SET available_at=DATE_SUB(CURRENT_TIMESTAMP(6),INTERVAL 1 SECOND) WHERE id=?",alert);
+            worker.deliver();
+            var sent=alerts.list(admin,alert-1,1).getFirst();
+            assertEquals("SENT",sent.status());assertEquals(5,sent.attempts());assertNotNull(sent.sentAt());
+            var messages=org.mockito.ArgumentCaptor.forClass(org.springframework.mail.SimpleMailMessage.class);
+            org.mockito.Mockito.verify(mail,org.mockito.Mockito.times(2)).send(messages.capture());
+            assertArrayEquals(new String[]{"ops@example.invalid"},messages.getValue().getTo());
+            assertFalse(messages.getValue().getText().contains("0.01"));
+            assertThrows(IllegalArgumentException.class,()->new com.bank.report.OperationalAlertWorker(alerts,mail,"bank@example.invalid",""));
+            // Separate disposable terminal-failure fixture, independent of the current run pointer.
+            var keys=new org.springframework.jdbc.support.GeneratedKeyHolder();
+            jdbc.update(connection->connection.prepareStatement("INSERT INTO reconciliation_runs(phase,completed_at,account_ceiling,transaction_ceiling,discrepancies) VALUES ('COMPLETE',CURRENT_TIMESTAMP(6),0,0,1)",java.sql.Statement.RETURN_GENERATED_KEYS),keys);
+            long terminalRun=keys.getKey().longValue();
+            try {
+                jdbc.update("INSERT INTO reconciliation_alerts(run_id,attempts) VALUES (?,4)",terminalRun);
+                var finalClaim=alerts.claim().orElseThrow();assertEquals(5,finalClaim.attempts());
+                assertTrue(alerts.failed(finalClaim));
+                assertEquals("FAILED",jdbc.queryForObject("SELECT status FROM reconciliation_alerts WHERE run_id=?",String.class,terminalRun));
+                assertTrue(alerts.claim().isEmpty());
+            } finally {
+                jdbc.update("DELETE FROM reconciliation_alerts WHERE run_id=?",terminalRun);
+                jdbc.update("DELETE FROM reconciliation_runs WHERE id=?",terminalRun);
+            }
+            System.out.println("RECONCILIATION_REVIEW_ALERT_VERIFIED concurrentReview=true duplicateAlert=0 staleLeaseRejected=true mockedEmail=true retryAttempts=5 terminalFailure=true");
+        } finally {pool.shutdownNow();assertTrue(pool.awaitTermination(30,java.util.concurrent.TimeUnit.SECONDS));}
     }
 }

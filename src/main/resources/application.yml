@@ -56,6 +56,11 @@ springdoc:
 # Opt-in operator redaction. No automatic deletion or legal-policy assumption.
 bank:
   reconciliation:
+    alerts:
+      email:
+        enabled: ${BANK_RECONCILIATION_ALERT_EMAIL_ENABLED:false}
+        from: ${BANK_MAIL_FROM:}
+        to: ${BANK_RECONCILIATION_ALERT_EMAIL_TO:}
     enabled: ${BANK_RECONCILIATION_ENABLED:false}
     scheduling:
       enabled: ${BANK_RECONCILIATION_SCHEDULING_ENABLED:false}

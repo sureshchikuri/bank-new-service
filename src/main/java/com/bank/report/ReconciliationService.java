@@ -19,7 +19,7 @@ public class ReconciliationService {
     public ReconciliationService(JdbcTemplate jdbc,LedgerMonitoringService ledger){this.jdbc=jdbc;this.ledger=ledger;}
     public record Run(long id,Instant startedAt,Instant completedAt,String phase,long cursorId,
         long accountCeiling,long transactionCeiling,long accountsChecked,long transactionsChecked,long discrepancies){}
-    public record Finding(long id,String kind,long resourceId,Long postingCount,String difference,Instant observedAt){}
+    public record Finding(long id,String kind,long resourceId,Long postingCount,String difference,Instant observedAt,String reviewStatus,String reviewReason,Instant reviewedAt){}
     private static final String COLUMNS="id,started_at,completed_at,phase,cursor_id,account_ceiling,transaction_ceiling,accounts_checked,transactions_checked,discrepancies";
     private static Run row(java.sql.ResultSet rs,int ignored) throws java.sql.SQLException {
         var completed=rs.getTimestamp(3);
@@ -77,7 +77,10 @@ public class ReconciliationService {
             jdbc.update("UPDATE reconciliation_runs SET cursor_id=?,phase=?,transactions_checked=transactions_checked+?,discrepancies=discrepancies+?,completed_at=CASE WHEN ? THEN CURRENT_TIMESTAMP(6) ELSE NULL END WHERE id=?",
                 cursor,done?"COMPLETE":"TRANSACTIONS",checked,problems,done,run.id());
         }
-        return read(run.id());
+        Run result=read(run.id());
+        if(result.completedAt()!=null && result.discrepancies()>0)
+            jdbc.update("INSERT INTO reconciliation_alerts(run_id) VALUES (?)",result.id());
+        return result;
     }
 
     // A single short write transaction holds the scan-state lock, not a bank-wide ledger lock.
@@ -119,8 +122,8 @@ public class ReconciliationService {
     @Transactional(readOnly=true)
     public List<Finding> findings(long admin,long runId,long afterId,int limit){
         authorize(admin);validatePage(afterId,limit);read(runId);
-        return jdbc.query("SELECT id,kind,resource_id,posting_count,difference,observed_at FROM reconciliation_findings WHERE run_id=? AND id>? ORDER BY id LIMIT ?",
+        return jdbc.query("SELECT f.id,f.kind,f.resource_id,f.posting_count,f.difference,f.observed_at,COALESCE(r.status,'OPEN'),r.reason,r.reviewed_at FROM reconciliation_findings f LEFT JOIN reconciliation_finding_reviews r ON r.finding_id=f.id WHERE f.run_id=? AND f.id>? ORDER BY f.id LIMIT ?",
             (rs,n)->new Finding(rs.getLong(1),rs.getString(2),rs.getLong(3),rs.getObject(4,Long.class),
-                rs.getBigDecimal(5).setScale(2).toPlainString(),rs.getTimestamp(6).toInstant()),runId,afterId,limit);
+                rs.getBigDecimal(5).setScale(2).toPlainString(),rs.getTimestamp(6).toInstant(),rs.getString(7),rs.getString(8),rs.getTimestamp(9)==null?null:rs.getTimestamp(9).toInstant()),runId,afterId,limit);
     }
 }
