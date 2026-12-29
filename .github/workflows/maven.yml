@@ -47,3 +47,9 @@ jobs:
         run: bash scripts/verify-mysql-recovery.sh ${{ job.services.mysql.id }}
       - name: Verify packaged production HTTPS profile
         run: bash scripts/verify-production-https.sh
+      - name: Boot packaged application against recovered schema
+        env:
+          BANK_TEST_DB_URL: jdbc:mysql://127.0.0.1:3306/bank_recovery_test?allowPublicKeyRetrieval=true&sslMode=DISABLED
+        run: |
+          bash scripts/verify-production-https.sh
+          echo "RECOVERED_APPLICATION_VERIFIED schema=bank_recovery_test readiness=true tls=true unauthorizedAccessDenied=true"

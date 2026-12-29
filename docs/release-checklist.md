@@ -12,3 +12,5 @@ Before release:
 - [ ] Obtain operational, legal and regulatory acceptance before handling real funds.
 
 Simulated card and cheque functionality is not a real payment network integration. Do not label this release production-ready based on CI alone. No release tag or deployment is created by this checklist.
+
+Recovery evidence must include authenticated backup provenance, isolated restore and startup, ledger reconciliation, transfer recovery and notification review, RPO/RTO measurements and business/DB/security sign-off. See [backup and recovery runbook](backup-recovery.md). CI exercises a disposable logical restore and HTTPS startup only; record a separate staging restore/failover drill before release.
