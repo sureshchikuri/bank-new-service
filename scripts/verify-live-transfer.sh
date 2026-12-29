@@ -2,7 +2,7 @@
 set -euo pipefail
 # This script is deliberately confined to the private CI workflow's disposable database.
 [[ "${BANK_TEST_TRANSFER_ENABLED:-}" == true && "${BANK_DB_URL:-}" == jdbc:mysql://127.0.0.1:3306/bank_live_test\?* ]]
-[[ -n "${MYSQL_CONTAINER:-}" && -n "${GITHUB_ACTIONS:-}" ]]
+[[ -n "${MYSQL_CONTAINER:-}" && "${GITHUB_ACTIONS:-}" == true ]]
 work=$(mktemp -d)
 chmod 700 "$work"
 backend_pid=""
@@ -50,3 +50,21 @@ if [[ "$ready" != true ]]; then echo "Disposable frontend failed readiness"; exi
 (cd bank-frontend && npm run e2e:live -- transfer.spec.ts)
 echo "Real transfer recovery and ledger reconciliation verified"
 python3 scripts/verify-http-load.py
+
+# Crash only the disposable JVM after acknowledged HTTP responses. Restart with
+# the same database and synthetic cryptographic keys, not a different database.
+umask 077
+python3 scripts/verify-restart-recovery.py prepare "$work/restart.json"
+kill -KILL "$backend_pid"
+wait "$backend_pid" 2>/dev/null || true
+backend_pid=""
+java -jar "${jars[0]}" > "$work/backend-restarted.log" 2>&1 &
+backend_pid=$!
+ready=false
+for _ in $(seq 1 90); do
+  if curl --silent --fail --max-time 3 http://127.0.0.1:8080/actuator/health/readiness >/dev/null; then ready=true; break; fi
+  if ! kill -0 "$backend_pid" 2>/dev/null; then break; fi
+  sleep 2
+done
+if [[ "$ready" != true ]]; then echo "Restarted disposable backend failed readiness"; exit 1; fi
+python3 scripts/verify-restart-recovery.py verify "$work/restart.json"

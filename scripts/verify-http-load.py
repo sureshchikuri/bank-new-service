@@ -14,8 +14,8 @@ assert os.environ.get("BANK_TEST_TRANSFER_ENABLED") == "true"
 assert os.environ.get("BANK_DB_URL", "").startswith("jdbc:mysql://127.0.0.1:3306/bank_live_test?")
 BASE = "http://127.0.0.1:8080/api"
 PASSWORD = os.environ["BANK_TEST_TRANSFER_PASSWORD"]
-WORKERS = 16
-UNIQUE = 128
+WORKERS = 32
+UNIQUE = 512
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -155,7 +155,7 @@ run_id=run["id"]
 for _ in range(10):
     if run["phase"]=="COMPLETE":break
     run=advance(run_id,False)
-assert run["phase"]=="COMPLETE" and run["transactionsChecked"]>=131 and run["accountsChecked"]==3
+assert run["phase"]=="COMPLETE" and run["transactionsChecked"]>=UNIQUE+3 and run["accountsChecked"]==3
 assert run["discrepancies"]==0 and read(f"/admin/reconciliation/runs/{run_id}/findings",admin)==[]
 assert read(runs_path,admin)[0]["id"]==run_id
 request(f"/admin/reconciliation/advance?expectedRunId={previous['id']}&startNew=true",admin,{},expected=(409,))
