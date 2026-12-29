@@ -77,8 +77,9 @@ public class SecurityConfiguration {
                     "/api/admin/reports/*",
                     "/api/admin/monitoring/*",
                     "/api/admin/reconciliation/runs",
-                    "/api/admin/reconciliation/runs/*/findings").hasRole("ADMIN")
-                .requestMatchers(HttpMethod.POST,"/api/admin/reconciliation/advance").hasRole("ADMIN")
+                    "/api/admin/reconciliation/runs/*/findings",
+                    "/api/admin/reconciliation/alerts").hasRole("ADMIN")
+                .requestMatchers(HttpMethod.POST,"/api/admin/reconciliation/advance","/api/admin/reconciliation/findings/*/review").hasRole("ADMIN")
                 .requestMatchers(HttpMethod.GET,
                     "/api/cheque-books",
                     "/api/cheques",

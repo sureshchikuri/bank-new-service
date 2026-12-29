@@ -47,7 +47,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: sureshchikuri/bank-frontend
-          ref: 1fe9792e829b99ac9b2e149f4ada70b95e6ecf57
+          ref: 557d2d3bf2f142544016fd412b94890a36640339
           path: bank-frontend
           persist-credentials: false
       - uses: actions/setup-java@v6

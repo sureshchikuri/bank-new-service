@@ -160,3 +160,42 @@ assert run["discrepancies"]==0 and read(f"/admin/reconciliation/runs/{run_id}/fi
 assert read(runs_path,admin)[0]["id"]==run_id
 request(f"/admin/reconciliation/advance?expectedRunId={previous['id']}&startNew=true",admin,{},expected=(409,))
 print(f"PERSISTENT_RECONCILIATION accounts={run['accountsChecked']} transactions={run['transactionsChecked']} discrepancies={run['discrepancies']}",flush=True)
+
+# Inject exactly one disposable-only inconsistency, exercise the secure HTTP review workflow,
+# then restore the balance. Never enable external email in this workflow.
+import subprocess
+def seed_balance(delta):
+    assert delta in ("+0.01","-0.01")
+    subprocess.run(["docker","exec","-i",os.environ["MYSQL_CONTAINER"],"mysql","-ubank_test","-pci-test-only","bank_live_test"],
+        input=f"UPDATE bank_accounts SET balance=balance{delta} WHERE id={int(source['id'])};\n",
+        text=True,check=True,stdout=subprocess.DEVNULL)
+
+seed_balance("+0.01")
+try:
+    discrepancy_run=advance(run_id,True)
+    for _ in range(10):
+        if discrepancy_run["phase"]=="COMPLETE":break
+        discrepancy_run=advance(discrepancy_run["id"],False)
+    assert discrepancy_run["phase"]=="COMPLETE" and discrepancy_run["discrepancies"]==1
+    rid=discrepancy_run["id"]
+    findings_path=f"/admin/reconciliation/runs/{rid}/findings"
+    finding=read(findings_path,admin)[0]
+    assert finding["kind"]=="ACCOUNT" and finding["resourceId"]==source["id"] and finding["difference"]=="0.01" and finding["reviewStatus"]=="OPEN"
+    review_path=f"/admin/reconciliation/findings/{finding['id']}/review"
+    claim={"expectedStatus":"OPEN","status":"INVESTIGATING","reason":None}
+    request(review_path,first,claim,expected=(403,))
+    assert post(review_path,admin,claim)["status"]=="INVESTIGATING"
+    assert post(review_path,admin,claim)["status"]=="INVESTIGATING"
+    request(review_path,admin,{"expectedStatus":"OPEN","status":"RESOLVED","reason":"RECHECK_MATCHED"},expected=(409,))
+    # The operator disposition is synthetic; it must not change any account balance.
+    before_review=amount(read("/accounts/"+str(source["id"]),first))
+    assert post(review_path,admin,{"expectedStatus":"INVESTIGATING","status":"DISMISSED","reason":"TRANSIENT_OBSERVATION"})["status"]=="DISMISSED"
+    assert amount(read("/accounts/"+str(source["id"]),first))==before_review
+    assert read(findings_path,admin)[0]["reviewStatus"]=="DISMISSED"
+    request("/admin/reconciliation/alerts",first,expected=(403,))
+    queue=read("/admin/reconciliation/alerts",admin)
+    assert len(queue)==1 and queue[0]["runId"]==rid and queue[0]["status"]=="PENDING" and queue[0]["attempts"]==0
+    print("HTTP_REVIEW_ALERT_VERIFIED finding=1 disposition=DISMISSED duplicateAlerts=0 emailDisabled=true",flush=True)
+finally:
+    seed_balance("-0.01")
+assert amount(read("/accounts/"+str(source["id"]),first))==source_start-len(winners)*Decimal("100.00")
