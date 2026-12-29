@@ -32,6 +32,40 @@ public class LedgerService {
         try{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));}
         catch(java.security.NoSuchAlgorithmException e){throw new IllegalStateException(e);}
     }
+    private String fingerprint(String purpose, Operation operation, long source, Long target, BigDecimal amount) {
+        return hash(purpose+operation+":"+source+":"+target+":"+amount.toPlainString());
+    }
+
+    // A matching committed reservation proves settlement because postings and the reservation
+    // are written atomically. A missing or mismatched reservation proves nothing about failure.
+    @Transactional(readOnly=true)
+    public Receipt transferReceipt(long userId,long source,String destinationNumber,BigDecimal amount,String key) {
+        if(key==null || !key.matches("[A-Za-z0-9_-]{1,80}") || source<=0
+            || destinationNumber==null || !destinationNumber.matches("[0-9]{12}")
+            || amount==null || amount.signum()<=0) throw error(HttpStatus.BAD_REQUEST);
+        try{amount=amount.setScale(2,RoundingMode.UNNECESSARY);}catch(ArithmeticException e){throw error(HttpStatus.BAD_REQUEST);}
+        if(amount.precision()>19) throw error(HttpStatus.BAD_REQUEST);
+        var customer=customers.findByUserId(userId).orElseThrow(()->error(HttpStatus.NOT_FOUND));
+        var account=accounts.findById(source).orElseThrow(()->error(HttpStatus.NOT_FOUND));
+        if(!account.getCustomerId().equals(customer.getId())) throw error(HttpStatus.NOT_FOUND);
+        // Match the destination against the original credit posting, not against arbitrary
+        // account numbers. A key from another operation cannot recover a transfer.
+        var prior=requests.findByUserIdAndKey(userId,key).orElseThrow(()->error(HttpStatus.NOT_FOUND));
+        var targets=em.createNativeQuery("""
+            SELECT dest.id FROM ledger_entries debit
+            JOIN ledger_entries credit ON credit.transaction_id=debit.transaction_id AND credit.posting_number=2
+            JOIN bank_accounts dest ON dest.id=credit.account_id
+            WHERE debit.transaction_id=:transaction AND debit.posting_number=1 AND debit.account_id=:source
+                AND dest.account_number=:number AND dest.id<>:source
+            """).setParameter("transaction",prior.id).setParameter("source",source)
+            .setParameter("number",destinationNumber).getResultList();
+        if(targets.size()!=1) throw error(HttpStatus.NOT_FOUND);
+        long target=((Number)targets.getFirst()).longValue();
+        String expected=fingerprint("",Operation.TRANSFER,source,target,amount);
+        if(!prior.hash.equals(expected)) throw error(HttpStatus.NOT_FOUND);
+        return new Receipt(prior.id);
+    }
+
     @Transactional
     public Receipt execute(long userId,Operation operation,long accountId,Long destination,BigDecimal amount,String key){
         return executeInternal(userId,operation,accountId,destination,amount,key,false,"");
@@ -79,7 +113,7 @@ public class LedgerService {
         // Serialize requests for a principal before acquiring account locks.
         if(em.createNativeQuery("SELECT id FROM bank_users WHERE id = :id FOR UPDATE").setParameter("id",userId).getResultList().isEmpty())
             throw error(HttpStatus.FORBIDDEN);
-        String fingerprint=hash(internalPurpose+operation+":"+accountId+":"+destination+":"+amount.toPlainString());
+        String fingerprint=fingerprint(internalPurpose,operation,accountId,destination,amount);
         var prior=requests.findByUserIdAndKey(userId,key);
         if(prior.isPresent()){
             if(!prior.get().hash.equals(fingerprint)) throw error(HttpStatus.CONFLICT);

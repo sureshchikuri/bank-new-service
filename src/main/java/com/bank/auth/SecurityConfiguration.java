@@ -47,7 +47,7 @@ public class SecurityConfiguration {
                 .requestMatchers("/api/admin/customers/*/kyc").hasRole("ADMIN")
                 .requestMatchers("/api/accounts", "/api/accounts/*").hasRole("CUSTOMER")
                 .requestMatchers("/api/admin/accounts/*/status").hasRole("ADMIN")
-                .requestMatchers(HttpMethod.POST,"/api/transactions/transfer","/api/transactions/transfer-by-number").hasRole("CUSTOMER")
+                .requestMatchers(HttpMethod.POST,"/api/transactions/transfer","/api/transactions/transfer-by-number","/api/transactions/transfer-status").hasRole("CUSTOMER")
                 .requestMatchers(HttpMethod.POST,"/api/admin/cash/deposit","/api/admin/cash/withdraw").hasRole("ADMIN")
                 .requestMatchers(HttpMethod.GET,"/api/accounts/*/statement").hasRole("CUSTOMER")
                 .requestMatchers(HttpMethod.POST,
