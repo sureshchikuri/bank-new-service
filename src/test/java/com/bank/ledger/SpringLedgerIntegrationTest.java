@@ -27,7 +27,7 @@ class SpringLedgerIntegrationTest {
     @EnableAutoConfiguration
     @EntityScan(basePackageClasses={BankAccount.class,Customer.class,LedgerEntry.class})
     @EnableJpaRepositories(basePackages={"com.bank.account","com.bank.customer","com.bank.ledger"})
-    @Import({LedgerService.class,TransferRecoveryService.class})
+    @Import({LedgerService.class,TransferRecoveryService.class,com.bank.report.LedgerMonitoringService.class,com.bank.audit.AuditQueryService.class})
     static class Config {}
     @DynamicPropertySource static void database(DynamicPropertyRegistry r){
         r.add("spring.datasource.url",()->System.getenv("BANK_TEST_DB_URL"));
@@ -37,6 +37,8 @@ class SpringLedgerIntegrationTest {
     @Autowired LedgerService service;
     @Autowired TransferRecoveryService recovery;
     @Autowired JdbcTemplate jdbc;
+    @Autowired com.bank.report.LedgerMonitoringService monitoring;
+    @Autowired com.bank.audit.AuditQueryService audits;
     @Test void frozenDestinationRollsBackSourceDebit(){
         String email=UUID.randomUUID()+"@example.invalid";
         jdbc.update("INSERT INTO bank_users(email,password_hash) VALUES (?,?)",email,"test");
@@ -185,6 +187,112 @@ class SpringLedgerIntegrationTest {
             jdbc.update("DELETE FROM bank_accounts WHERE customer_id IN (SELECT id FROM customers WHERE user_id=?)",user);
             jdbc.update("DELETE FROM customers WHERE user_id=?",user);
             jdbc.update("DELETE FROM bank_users WHERE id=?",user);
+        }
+    }
+
+    private long syntheticUser(String role) {
+        String email=UUID.randomUUID()+"@example.invalid";
+        jdbc.update("INSERT INTO bank_users(email,password_hash,role,enabled) VALUES (?,?,?,true)",email,"test",role);
+        return jdbc.queryForObject("SELECT id FROM bank_users WHERE email=?",Long.class,email);
+    }
+    private long syntheticAccount(long user) {
+        jdbc.update("INSERT INTO customers(user_id,full_name,date_of_birth,phone,address,pan_ciphertext,aadhaar_ciphertext) VALUES (?,'Test','1990-01-01','000','Test','test','test')",user);
+        return account(jdbc.queryForObject("SELECT id FROM customers WHERE user_id=?",Long.class,user),"ACTIVE","0.00");
+    }
+    private record TimedReceipt(String key,long receipt,long elapsedNanos) {}
+
+    @Test void concurrentBidirectionalLoadPreservesLedgerAndAuditPagination() throws Exception {
+        long first=syntheticUser("CUSTOMER"), second=syntheticUser("CUSTOMER"), admin=syntheticUser("ADMIN");
+        var pool=java.util.concurrent.Executors.newFixedThreadPool(8);
+        try {
+            long a=syntheticAccount(first), b=syntheticAccount(second);
+            service.cash(admin,LedgerService.Operation.DEPOSIT,a,new BigDecimal("100.00"),"fund-a");
+            service.cash(admin,LedgerService.Operation.DEPOSIT,b,new BigDecimal("100.00"),"fund-b");
+            long initialLedger=jdbc.queryForObject("SELECT MAX(id) FROM transaction_requests",Long.class);
+            long initialAudit=jdbc.queryForObject("SELECT MAX(id) FROM audit_events",Long.class);
+            var start=new java.util.concurrent.CountDownLatch(1);
+            var futures=new java.util.ArrayList<java.util.concurrent.Future<TimedReceipt>>();
+            for(int i=0;i<32;i++){
+                final int number=i;
+                for(int replay=0;replay<2;replay++)futures.add(pool.submit(()->{
+                    assertTrue(start.await(10,java.util.concurrent.TimeUnit.SECONDS));
+                    long before=System.nanoTime();
+                    boolean forward=number%2==0;
+                    String key="load-"+number;
+                    long id=service.execute(forward?first:second,LedgerService.Operation.TRANSFER,
+                        forward?a:b,forward?b:a,new BigDecimal("1.25"),key).transactionId();
+                    return new TimedReceipt(key,id,System.nanoTime()-before);
+                }));
+            }
+            long started=System.nanoTime();
+            start.countDown();
+            var receipts=new java.util.HashMap<String,Long>();
+            var timings=new java.util.ArrayList<Long>();
+            long deadline=started+java.util.concurrent.TimeUnit.SECONDS.toNanos(60);
+            for(var future:futures){
+                var result=future.get(Math.max(1,deadline-System.nanoTime()),java.util.concurrent.TimeUnit.NANOSECONDS);
+                Long prior=receipts.putIfAbsent(result.key(),result.receipt());
+                if(prior!=null)assertEquals(prior.longValue(),result.receipt());
+                timings.add(result.elapsedNanos());
+            }
+            long elapsed=System.nanoTime()-started;
+            assertEquals(32,receipts.size());
+            assertEquals(32,new java.util.HashSet<>(receipts.values()).size());
+            assertEquals(new BigDecimal("100.00"),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,a));
+            assertEquals(new BigDecimal("100.00"),jdbc.queryForObject("SELECT balance FROM bank_accounts WHERE id=?",BigDecimal.class,b));
+            assertEquals(32L,jdbc.queryForObject("SELECT COUNT(*) FROM transaction_requests WHERE user_id IN (?,?)",Long.class,first,second));
+            assertEquals(64L,jdbc.queryForObject("SELECT COUNT(*) FROM ledger_entries WHERE transaction_id IN (SELECT id FROM transaction_requests WHERE user_id IN (?,?))",Long.class,first,second));
+            assertEquals(0L,jdbc.queryForObject("SELECT COUNT(*) FROM (SELECT transaction_id FROM ledger_entries WHERE transaction_id IN (SELECT id FROM transaction_requests WHERE user_id IN (?,?)) GROUP BY transaction_id HAVING COUNT(*)<>2 OR SUM(amount)<>0) x",Long.class,first,second));
+            var checks=monitoring.accounts(admin,a-1,2);
+            assertEquals(java.util.List.of(a,b),checks.stream().map(com.bank.report.LedgerMonitoringService.AccountCheck::id).toList());
+            assertTrue(checks.stream().allMatch(c->c.status().equals("MATCHED") && c.difference().equals("0.00")));
+            long cursor=initialLedger;
+            var seen=new java.util.HashSet<Long>();
+            for(int page=0;page<5;page++){
+                var batch=monitoring.transactions(admin,cursor,10);
+                if(batch.isEmpty())break;
+                for(var check:batch){
+                    assertTrue(check.id()>cursor);
+                    cursor=check.id();
+                    assertEquals("MATCHED",check.status());
+                    assertTrue(seen.add(check.id()));
+                }
+                if(batch.size()<10)break;
+            }
+            assertEquals(new java.util.HashSet<>(receipts.values()),seen);
+            var history=audits.history(admin,first,"LEDGER_POSTED",initialAudit,100);
+            assertEquals(16,history.size());
+            var firstPage=audits.history(admin,first,"LEDGER_POSTED",initialAudit,5);
+            assertEquals(history.subList(0,5),firstPage);
+            assertEquals(history.subList(5,16),audits.history(admin,first,"LEDGER_POSTED",firstPage.getLast().id(),100));
+            assertEquals(32,audits.history(admin,null,"LEDGER_POSTED",initialAudit,100).size());
+            assertEquals(16,audits.history(admin,first,null,initialAudit,100).size());
+            assertTrue(audits.history(admin,first,"RECOVERY_PREPARED",initialAudit,100).isEmpty());
+            // Exercise actual indexed predicates; record possible and selected index rather than forcing the optimizer.
+            var plans=java.util.List.of(
+                jdbc.queryForMap("EXPLAIN SELECT id FROM audit_events WHERE action_code=? AND id>? ORDER BY id LIMIT 50","LEDGER_POSTED",initialAudit),
+                jdbc.queryForMap("EXPLAIN SELECT id FROM audit_events WHERE actor_user_id=? AND action_code=? AND id>? ORDER BY id LIMIT 50",first,"LEDGER_POSTED",initialAudit),
+                jdbc.queryForMap("EXPLAIN SELECT id FROM fraud_alerts WHERE review_status=? AND id>? ORDER BY id LIMIT 50","OPEN",0),
+                jdbc.queryForMap("EXPLAIN SELECT SUM(amount) FROM ledger_entries WHERE account_id=?",a));
+            for(int i=0;i<plans.size();i++){
+                var plan=plans.get(i);
+                System.out.printf("MONITOR_PLAN query=%d possible=%s selected=%s estimatedRows=%s%n",i+1,plan.get("possible_keys"),plan.get("key"),plan.get("rows"));
+            }
+            // Optimizer choices depend on table size/statistics. Verify indexes exist but do not
+            // hard-code a small-fixture query plan as a production plan requirement.
+            assertEquals(3L,jdbc.queryForObject("SELECT COUNT(DISTINCT index_name) FROM information_schema.statistics WHERE table_schema=DATABASE() AND ((table_name='audit_events' AND index_name IN ('idx_audit_action','idx_audit_actor_action')) OR (table_name='fraud_alerts' AND index_name='idx_fraud_review'))",Long.class));
+            timings.sort(Long::compareTo);
+            System.out.printf(java.util.Locale.ROOT,
+                "LEDGER_LOAD workers=8 submissions=64 unique=32 elapsedMs=%.2f submissionsPerSecond=%.2f p50Ms=%.2f p95Ms=%.2f maxMs=%.2f%n",
+                elapsed/1e6,64e9/elapsed,timings.get(31)/1e6,timings.get(60)/1e6,timings.getLast()/1e6);
+        } finally {
+            pool.shutdownNow();
+            assertTrue(pool.awaitTermination(30,java.util.concurrent.TimeUnit.SECONDS));
+            jdbc.update("DELETE FROM ledger_entries WHERE transaction_id IN (SELECT id FROM transaction_requests WHERE user_id IN (?,?,?))",first,second,admin);
+            jdbc.update("DELETE FROM transaction_requests WHERE user_id IN (?,?,?)",first,second,admin);
+            jdbc.update("DELETE FROM bank_accounts WHERE customer_id IN (SELECT id FROM customers WHERE user_id IN (?,?))",first,second);
+            jdbc.update("DELETE FROM customers WHERE user_id IN (?,?)",first,second);
+            jdbc.update("DELETE FROM bank_users WHERE id IN (?,?,?)",first,second,admin);
         }
     }
 }
