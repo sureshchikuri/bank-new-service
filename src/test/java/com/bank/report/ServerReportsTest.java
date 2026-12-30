@@ -41,7 +41,7 @@ class ServerReportsTest {
 
     @BeforeEach void setup() {
         when(sampler.instanceId()).thenReturn(id.toString());
-        reports = new ServerReports(jdbc, watcher, sampler, 1000);
+        reports = new ServerReports(jdbc, watcher, sampler, 1000, 2);
     }
 
     @AfterEach void cleanup() { reports.stop(); }
@@ -87,11 +87,39 @@ class ServerReportsTest {
 
     @Test void unknownSignalIsUnavailableRatherThanAnEmptySuccess() {
         jdbc.update("INSERT INTO operation_reports VALUES (?, UNIX_TIMESTAMP(), 90, 0, 'synthetic-marker')", id.toString());
-        assertEquals(new ServerReports.Fleet(false, false, List.of()), reports.read());
+        assertEquals(new ServerReports.Fleet(false, false, List.of(), null), reports.read());
+    }
+
+    @Test void countsFreshReportsBeyondTheDisplayLimit() {
+        assertEquals(new ServerReports.Coverage(0, 2), reports.read().coverage());
+        for (int i = 0; i < 53; i++) {
+            jdbc.update("INSERT INTO operation_reports VALUES (?, UNIX_TIMESTAMP()-?, 90, 0, '')",
+                UUID.randomUUID().toString(), i < 51 ? 0 : 90);
+        }
+        var fleet = reports.read();
+        assertTrue(fleet.truncated());
+        assertEquals(50, fleet.instances().size());
+        assertEquals(new ServerReports.Coverage(51, 2), fleet.coverage());
+    }
+
+    @Test
+    @org.junit.jupiter.api.extension.ExtendWith(org.springframework.boot.test.system.OutputCaptureExtension.class)
+    void logsOnlyCoverageTransitions(org.springframework.boot.test.system.CapturedOutput output) {
+        reports.checkCoverage();
+        reports.checkCoverage();
+        for (int i = 0; i < 2; i++) {
+            jdbc.update("INSERT INTO operation_reports VALUES (?, UNIX_TIMESTAMP(), 90, 0, '')",
+                UUID.randomUUID().toString());
+            reports.checkCoverage();
+        }
+        reports.checkCoverage();
+        assertEquals(1, output.getAll().lines().filter(s -> s.contains("BANK_COVERAGE state=LOW")).count());
+        assertEquals(1, output.getAll().lines().filter(s -> s.contains("BANK_COVERAGE state=RESTORED")).count());
     }
 
     @Test void rejectsIntervalsThatWouldFloodOrOutliveTheReportingWindow() {
-        assertThrows(IllegalArgumentException.class, () -> new ServerReports(jdbc, watcher, sampler, 999));
-        assertThrows(IllegalArgumentException.class, () -> new ServerReports(jdbc, watcher, sampler, 3600001));
+        assertThrows(IllegalArgumentException.class, () -> new ServerReports(jdbc, watcher, sampler, 1000, -1));
+        assertThrows(IllegalArgumentException.class, () -> new ServerReports(jdbc, watcher, sampler, 999, 2));
+        assertThrows(IllegalArgumentException.class, () -> new ServerReports(jdbc, watcher, sampler, 3600001, 2));
     }
 }

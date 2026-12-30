@@ -225,7 +225,7 @@ for port in ports:
         rows = fleet["instances"]
         assert all(set(row) == {"instanceId", "ageSeconds", "stale", "transitions", "active"} for row in rows)
         fresh = {row["instanceId"] for row in rows if not row["stale"]}
-        if fresh == expected and len(rows) == 3 and all(
+        if fresh == expected and len(rows) == 3 and fleet["coverage"] == {"recent":2,"minimum":2} and all(
                 "TRANSFER_LATENCY" in row["active"] for row in rows if not row["stale"]):
             break
         time.sleep(.5)
