@@ -1,0 +1,31 @@
+# Isolated drill only. Merge child routes into the existing production routing tree.
+route:
+  receiver: unmatched
+  group_by: [alertname, job, instance, environment]
+  group_wait: 1s
+  group_interval: 2s
+  repeat_interval: 1h
+  routes:
+    - receiver: reporting-critical
+      matchers:
+        - 'job="bank-reporting"'
+        - 'alertname=~"BankReporting(None|Unknown)"'
+        - 'severity="critical"'
+    - receiver: reporting-warning
+      matchers:
+        - 'job="bank-reporting"'
+        - 'alertname="BankReportingLow"'
+        - 'severity="warning"'
+receivers:
+  - name: unmatched
+    webhook_configs:
+      - url: http://127.0.0.1:18080/unmatched
+        send_resolved: true
+  - name: reporting-critical
+    webhook_configs:
+      - url: http://127.0.0.1:18080/reporting-critical
+        send_resolved: true
+  - name: reporting-warning
+    webhook_configs:
+      - url: http://127.0.0.1:18080/reporting-warning
+        send_resolved: true
