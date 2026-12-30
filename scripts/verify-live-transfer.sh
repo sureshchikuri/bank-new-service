@@ -83,3 +83,30 @@ for _ in $(seq 1 90); do
 done
 if [[ "$ready" != true ]]; then echo "Second disposable backend failed readiness"; exit 1; fi
 python3 scripts/verify-multi-instance.py
+
+# Give the quota drill two fresh processes with a small, shared limit.
+for pid in "$backend_pid" "$second_backend_pid"; do
+  kill "$pid"
+  wait "$pid" || true
+done
+backend_pid=""
+second_backend_pid=""
+export BANK_API_QUOTA_STORE=mysql
+export BANK_API_QUOTA_KEY="$(openssl rand -base64 32)"
+export BANK_LATENCY_WARNING_MS=750
+export BANK_POOL_WARNING_PERCENT=85
+quota_args=(--bank.rate-limit.enabled=true --bank.rate-limit.requests-per-minute=8 --bank.rate-limit.max-clients=2)
+java -jar "${jars[0]}" "${quota_args[@]}" > "$work/quota-one.log" 2>&1 &
+backend_pid=$!
+SERVER_PORT=8081 java -jar "${jars[0]}" "${quota_args[@]}" > "$work/quota-two.log" 2>&1 &
+second_backend_pid=$!
+for port in 8080 8081; do
+  ready=false
+  for _ in $(seq 1 60); do
+    if curl --silent --fail --max-time 3 "http://127.0.0.1:$port/actuator/health/readiness" >/dev/null; then ready=true; break; fi
+    if ! kill -0 "$backend_pid" || ! kill -0 "$second_backend_pid"; then break; fi
+    sleep 2
+  done
+  if [[ "$ready" != true ]]; then echo "Quota verification JVM failed readiness on port $port"; exit 1; fi
+done
+python3 scripts/verify-shared-quota.py

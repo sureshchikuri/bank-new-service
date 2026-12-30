@@ -1,5 +1,6 @@
 package com.bank.report;
 
+import com.bank.security.ApiQuotaMetrics;
 import com.zaxxer.hikari.HikariDataSource;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.sql.SQLException;
@@ -25,14 +26,16 @@ public class OperationalMetricsController {
     private final JdbcTemplate jdbc;
     private final MeterRegistry registry;
     private final DataSource datasource;
+    private final ApiQuotaMetrics quota;
     // Not a host name or infrastructure identifier; random for this process lifetime.
     private final String instanceId=UUID.randomUUID().toString();
-    public OperationalMetricsController(JdbcTemplate jdbc,MeterRegistry registry,DataSource datasource) {
+    public OperationalMetricsController(JdbcTemplate jdbc,MeterRegistry registry,DataSource datasource,ApiQuotaMetrics quota) {
+        this.quota=quota;
         this.jdbc=jdbc;this.registry=registry;this.datasource=datasource;
     }
     public record HttpSummary(String operation,long requests,long clientErrors,long serverErrors,Double meanMs,Double recentMaxMs) {}
     public record Pool(int active,int idle,int pending,int total,int maximum) {}
-    public record Snapshot(Instant observedAt,List<HttpSummary> http,Pool pool,String instanceId) {}
+    public record Snapshot(Instant observedAt,List<HttpSummary> http,Pool pool,String instanceId,ApiQuotaMetrics.Snapshot limits) {}
 
     @GetMapping
     public ResponseEntity<Snapshot> snapshot(@AuthenticationPrincipal Jwt jwt) {
@@ -43,7 +46,7 @@ public class OperationalMetricsController {
             (rs,n)->rs.getLong(1),actor).isEmpty())throw new ResponseStatusException(HttpStatus.FORBIDDEN);
         var result=new Snapshot(Instant.now(),List.of(
             summary("Transfer submission","/api/transactions/transfer-by-number"),
-            summary("Transfer status lookup","/api/transactions/transfer-status")),pool(),instanceId);
+            summary("Transfer status lookup","/api/transactions/transfer-status")),pool(),instanceId,quota.snapshot());
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(result);
     }
     private HttpSummary summary(String operation,String route) {
