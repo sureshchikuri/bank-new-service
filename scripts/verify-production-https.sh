@@ -41,3 +41,18 @@ for endpoint in /api/accounts /actuator/env /v3/api-docs; do
   [[ "$code" == 401 || "$code" == 403 ]]
 done
 echo "Packaged production profile HTTPS and endpoint security verified"
+
+# Synthetic markers only. Never dump the response or service logs to Actions.
+code=$(curl --silent --max-time 10 --cacert "$work/ca.pem" -o "$work/invalid" -w '%{http_code}' \
+  -H 'Content-Type: application/json' -H 'Idempotency-Key: privacy-marker-key' \
+  --data '{"email":"privacy-marker-invalid","password":"privacy-marker-password"}' \
+  "$base/api/auth/login?test=privacy-marker-query")
+[[ "$code" == 400 ]]
+code=$(curl --silent --max-time 10 --cacert "$work/ca.pem" -o "$work/unauthorized" -w '%{http_code}' \
+  -H 'Authorization: Bearer privacy-marker-token' "$base/api/accounts")
+[[ "$code" == 401 || "$code" == 403 ]]
+if grep -Fq 'privacy-marker-' "$work/application.log" "$work/invalid" "$work/unauthorized"; then
+  echo "Unexpected synthetic marker in service log or error response"
+  exit 1
+fi
+echo "PRODUCTION_LOG_PRIVACY_VERIFIED validation=true authorization=true"

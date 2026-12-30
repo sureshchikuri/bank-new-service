@@ -35,3 +35,7 @@ The live CI workflow starts a second packaged JVM on loopback with the same disp
 ### Shared API limits and performance monitoring
 
 See [rate limiting and operational thresholds](docs/rate-limiting.md) to opt in to a shared MySQL quota across replicas. Local limiting and existing pool sizes remain the defaults. Flyway V43 adds quota storage and a notification retry index. The admin metrics endpoint reports per-process API rejection and store-error counters plus configured pool and recent-latency warnings. CI exercises two real API instances and separate concurrent notification consumers with synthetic data.
+
+### Optional performance alerts
+
+The admin operations view includes Hikari acquisition timers and an opt-in background watcher for transfer latency, quota errors and database pressure. See the [deployment and release assessment](docs/deployment.md) for feature flags, privacy boundaries and CI pool comparison methodology.

@@ -19,7 +19,9 @@ public class CustomerController {
         @NotBlank @Pattern(regexp="[+]?[0-9]{10,15}") String phone,
         @NotBlank @Size(max=500) String address,
         @NotBlank @Pattern(regexp="[A-Z]{5}[0-9]{4}[A-Z]") String pan,
-        @NotBlank @Pattern(regexp="[2-9][0-9]{11}") String aadhaar){}
+        @NotBlank @Pattern(regexp="[2-9][0-9]{11}") String aadhaar) {
+        @Override public String toString() { return "CreateRequest[REDACTED]"; }
+    }
     public record ReviewRequest(@NotNull KycStatus decision){}
     @PostMapping("/customers/me")
     @ResponseStatus(HttpStatus.CREATED)

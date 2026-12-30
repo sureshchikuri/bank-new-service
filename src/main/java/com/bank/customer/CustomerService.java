@@ -13,7 +13,9 @@ public class CustomerService {
     public CustomerService(CustomerRepository customers,KycEncryption encryption){
         this.customers=customers; this.encryption=encryption;
     }
-    public record Profile(Long id,String fullName,LocalDate dateOfBirth,String phone,String address,KycStatus kycStatus){}
+    public record Profile(Long id,String fullName,LocalDate dateOfBirth,String phone,String address,KycStatus kycStatus) {
+        @Override public String toString() { return "Profile[REDACTED]"; }
+    }
     private Profile view(Customer c){
         return new Profile(c.getId(),c.getFullName(),c.getDateOfBirth(),c.getPhone(),c.getAddress(),c.getKycStatus());
     }

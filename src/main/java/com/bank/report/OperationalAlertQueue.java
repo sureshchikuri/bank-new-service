@@ -13,7 +13,9 @@ import org.springframework.web.server.ResponseStatusException;
 public class OperationalAlertQueue {
     private final JdbcTemplate jdbc;
     public OperationalAlertQueue(JdbcTemplate jdbc){this.jdbc=jdbc;}
-    public record Claim(long id,String token,int attempts){}
+    public record Claim(long id,String token,int attempts) {
+        @Override public String toString() { return "Claim[REDACTED]"; }
+    }
     public record Alert(long id,long runId,String status,int attempts,Instant createdAt,Instant availableAt,Instant sentAt){}
     @Transactional
     public Optional<Claim> claim(){

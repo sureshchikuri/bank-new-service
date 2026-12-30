@@ -18,8 +18,12 @@ public class LoginController {
         this.tokens = tokens;
     }
     public record Request(@NotBlank @Email @Size(max=254) String email,
-                          @NotBlank @Size(max=72) String password) {}
-    public record Result(String accessToken, String tokenType, long expiresIn) {}
+                          @NotBlank @Size(max=72) String password) {
+        @Override public String toString() { return "Request[REDACTED]"; }
+    }
+    public record Result(String accessToken, String tokenType, long expiresIn) {
+        @Override public String toString() { return "Result[REDACTED]"; }
+    }
     @PostMapping("/login")
     public ResponseEntity<Result> authenticate(@Valid @RequestBody Request request) {
         try {

@@ -21,9 +21,13 @@ public class AdminQueueController {
         this.jdbc = jdbc;
     }
 
-    public record Customer(long id, String fullName, String kycStatus) {}
+    public record Customer(long id, String fullName, String kycStatus) {
+        @Override public String toString() { return "Customer[REDACTED]"; }
+    }
     public record Account(long id, String ending, String type, String status) {}
-    public record Cheque(long id, String number, String status) {}
+    public record Cheque(long id, String number, String status) {
+        @Override public String toString() { return "Cheque[REDACTED]"; }
+    }
     public record Application(long id, String type, BigDecimal principal, int tenureMonths,
                               BigDecimal annualRate, BigDecimal emi) {}
 
