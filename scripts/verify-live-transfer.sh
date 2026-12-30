@@ -7,7 +7,9 @@ work=$(mktemp -d)
 chmod 700 "$work"
 backend_pid=""
 frontend_pid=""
+second_backend_pid=""
 cleanup() {
+  if [[ -n "$second_backend_pid" ]]; then kill "$second_backend_pid" 2>/dev/null || true; wait "$second_backend_pid" 2>/dev/null || true; fi
   if [[ -n "$frontend_pid" ]]; then kill "$frontend_pid" 2>/dev/null || true; wait "$frontend_pid" 2>/dev/null || true; fi
   if [[ -n "$backend_pid" ]]; then kill "$backend_pid" 2>/dev/null || true; wait "$backend_pid" 2>/dev/null || true; fi
   rm -rf "$work"
@@ -68,3 +70,16 @@ for _ in $(seq 1 90); do
 done
 if [[ "$ready" != true ]]; then echo "Restarted disposable backend failed readiness"; exit 1; fi
 python3 scripts/verify-restart-recovery.py verify "$work/restart.json"
+
+# Both JVMs share the same synthetic database and cryptographic configuration.
+# Bind the second only to loopback and never enable scheduled external delivery.
+SERVER_PORT=8081 java -jar "${jars[0]}" > "$work/backend-second.log" 2>&1 &
+second_backend_pid=$!
+ready=false
+for _ in $(seq 1 90); do
+  if curl --silent --fail --max-time 3 http://127.0.0.1:8081/actuator/health/readiness >/dev/null; then ready=true; break; fi
+  if ! kill -0 "$second_backend_pid" 2>/dev/null; then break; fi
+  sleep 2
+done
+if [[ "$ready" != true ]]; then echo "Second disposable backend failed readiness"; exit 1; fi
+python3 scripts/verify-multi-instance.py
