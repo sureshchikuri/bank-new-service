@@ -9,7 +9,9 @@ import org.springframework.transaction.annotation.Transactional;
 public class NotificationQueue {
     private final JdbcTemplate jdbc;
     public NotificationQueue(JdbcTemplate jdbc){this.jdbc=jdbc;}
-    public record Claim(long id,String token,String email,int attempts){}
+    public record Claim(long id,String token,String email,int attempts) {
+        @Override public String toString() { return "Claim[REDACTED]"; }
+    }
     @Transactional(isolation=org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     public Optional<Claim> claim(){
         jdbc.update("UPDATE notification_outbox SET status='FAILED',claim_token=NULL,lease_until=NULL WHERE status='PENDING' AND attempts>=5 AND (lease_until IS NULL OR lease_until<=CURRENT_TIMESTAMP(6)) ORDER BY attempts,lease_until,id LIMIT 100");

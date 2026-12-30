@@ -16,7 +16,9 @@ public class AccountService {
     public AccountService(BankAccountRepository accounts,CustomerRepository customers){
         this.accounts=accounts; this.customers=customers;
     }
-    public record View(Long id,String accountNumber,BankAccount.Type type,BankAccount.Status status,BigDecimal balance){}
+    public record View(Long id,String accountNumber,BankAccount.Type type,BankAccount.Status status,BigDecimal balance) {
+        @Override public String toString() { return "View[REDACTED]"; }
+    }
     private View view(BankAccount a){return new View(a.getId(),a.getAccountNumber(),a.getType(),a.getStatus(),a.getBalance());}
     private Customer customer(long userId){
         return customers.findByUserId(userId).orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));

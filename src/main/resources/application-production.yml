@@ -1,4 +1,7 @@
 server:
+  tomcat:
+    accesslog:
+      enabled: false
   ssl:
     enabled: true
     key-store: ${BANK_TLS_KEYSTORE}
@@ -8,6 +11,10 @@ server:
   port: ${BANK_HTTPS_PORT:8443}
   forward-headers-strategy: none
 spring:
+  mvc:
+    log-request-details: false
+  jpa:
+    show-sql: false
   datasource:
     url: ${BANK_DB_URL}
     username: ${BANK_DB_USER}
@@ -15,3 +22,9 @@ spring:
 bank:
   rate-limit:
     enabled: true
+
+logging:
+  level:
+    org.hibernate.orm.jdbc.bind: "OFF"
+    org.hibernate.orm.jdbc.extract: "OFF"
+    org.springframework.jdbc.core.StatementCreatorUtils: "OFF"

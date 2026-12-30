@@ -8,6 +8,7 @@ required = {"com.bank.CoreBankingWorkflowTest", "com.bank.BankApplicationStartup
             "com.bank.ledger.SpringLedgerIntegrationTest",
             "com.bank.deposit.SpringFixedDepositApprovedOpeningTest",
             "com.bank.loan.SpringLoanApplicationTest", "com.bank.card.SpringCardIssuanceTest"}
+required.update({"com.bank.common.SensitiveRecordTest", "com.bank.report.PerformanceWatcherTest"})
 executed = set()
 passed_cases = set()
 totals = dict(tests=0, failures=0, errors=0, skipped=0)

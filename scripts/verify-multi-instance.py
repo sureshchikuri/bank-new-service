@@ -4,6 +4,8 @@ import os
 import subprocess
 import concurrent.futures
 import threading
+import time
+import math
 import urllib.error
 import urllib.request
 import uuid
@@ -79,7 +81,7 @@ def money():
 one = request("/admin/monitoring/operations", admin, port=8080)
 two = request("/admin/monitoring/operations", admin, port=8081)
 assert uuid.UUID(one["instanceId"]) != uuid.UUID(two["instanceId"])
-assert one["pool"]["maximum"] == two["pool"]["maximum"] == 8
+assert (one["pool"]["maximum"], two["pool"]["maximum"]) == (8, 4)
 
 # Fault injection targets only the second posting of one synthetic payment.
 key = str(uuid.uuid4())
@@ -176,3 +178,39 @@ for i in range(20):
 assert run["phase"]=="COMPLETE" and run["discrepancies"]==0 and run["transactionsChecked"]>=584
 assert request("/admin/reconciliation/runs",admin,port=8081)[0]["id"]==run["id"]
 print(f"MULTI_INSTANCE_VERIFIED instances=2 unique=64 submissions=128 duplicateDebits=0 prepareConverged=true cancelRaceWinner={'settled' if settled[0]==200 else 'cancelled'} reconciledTransactions={run['transactionsChecked']}",flush=True)
+
+# Bounded, read-only comparison on disposable accounts. Reverse the order in
+# round two. Never use hosted-runner timing as a production sizing threshold.
+before, start = counts(), money()
+def timed_read(port):
+    begin = time.perf_counter()
+    row = request(f"/accounts/{source['id']}", first, port=port)
+    elapsed = 1000 * (time.perf_counter() - begin)
+    assert Decimal(str(row["balance"])) == start[0]
+    return elapsed
+
+ports = (8080, 8081)
+def pool_stats(port):
+    snapshot = request("/admin/monitoring/operations", admin, port=port)
+    stats = snapshot["acquisition"]
+    assert stats["timeouts"] is not None and stats["count"] > 0
+    assert stats["meanMs"] >= 0 and stats["recentMaxMs"] >= 0
+    return stats
+
+samples = {port: [] for port in ports}
+with concurrent.futures.ThreadPoolExecutor(max_workers=12) as workers:
+    for port in ports:
+        list(workers.map(timed_read, [port] * 12))
+    baseline = {port: pool_stats(port) for port in ports}
+    for port in (8080, 8081, 8081, 8080):
+        samples[port].extend(workers.map(timed_read, [port] * 48))
+for port, maximum in zip(ports, (8, 4)):
+    stats = pool_stats(port)
+    values = sorted(samples[port])
+    assert len(values) == 96
+    assert stats["count"] >= baseline[port]["count"] + len(values)
+    assert stats["timeouts"] == baseline[port]["timeouts"]
+    print(f"POOL_BENCHMARK max={maximum} workers=12 reads={len(values)} "
+          f"httpP50Ms={values[47]:.2f} httpP95Ms={values[math.ceil(.95*len(values))-1]:.2f} "
+          f"processMeanAcquireMs={stats['meanMs']:.3f} newTimeouts=0", flush=True)
+assert money() == start and counts() == before

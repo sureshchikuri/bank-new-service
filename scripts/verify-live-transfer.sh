@@ -52,6 +52,12 @@ if [[ "$ready" != true ]]; then echo "Disposable frontend failed readiness"; exi
 (cd bank-frontend && npm run e2e:live -- transfer.spec.ts)
 echo "Real transfer recovery and ledger reconciliation verified"
 python3 scripts/verify-http-load.py
+for _ in $(seq 1 10); do
+  if grep -q 'BANK_PERFORMANCE state=ACTIVE signal=TRANSFER_LATENCY' "$work/backend.log"; then break; fi
+  sleep 1
+done
+grep -q 'BANK_PERFORMANCE state=ACTIVE signal=TRANSFER_LATENCY' "$work/backend.log"
+echo "PERFORMANCE_ALERT_VERIFIED transferLatency=true"
 
 # Crash only the disposable JVM after acknowledged HTTP responses. Restart with
 # the same database and synthetic cryptographic keys, not a different database.
@@ -73,7 +79,7 @@ python3 scripts/verify-restart-recovery.py verify "$work/restart.json"
 
 # Both JVMs share the same synthetic database and cryptographic configuration.
 # Bind the second only to loopback and never enable scheduled external delivery.
-SERVER_PORT=8081 java -jar "${jars[0]}" > "$work/backend-second.log" 2>&1 &
+BANK_DB_POOL_MAX=4 SERVER_PORT=8081 java -jar "${jars[0]}" > "$work/backend-second.log" 2>&1 &
 second_backend_pid=$!
 ready=false
 for _ in $(seq 1 90); do

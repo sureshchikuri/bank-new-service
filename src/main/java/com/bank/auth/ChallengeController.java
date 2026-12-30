@@ -10,12 +10,18 @@ import org.springframework.web.bind.annotation.*;
 public class ChallengeController {
     private final ChallengeService challenges;
     public ChallengeController(ChallengeService challenges) { this.challenges = challenges; }
-    public record EmailRequest(@NotBlank @Email @Size(max=254) String email) {}
+    public record EmailRequest(@NotBlank @Email @Size(max=254) String email) {
+        @Override public String toString() { return "EmailRequest[REDACTED]"; }
+    }
     public record VerifyRequest(@NotBlank @Email @Size(max=254) String email,
-        @NotBlank @Pattern(regexp="[0-9]{8}") String code) {}
+        @NotBlank @Pattern(regexp="[0-9]{8}") String code) {
+        @Override public String toString() { return "VerifyRequest[REDACTED]"; }
+    }
     public record ResetRequest(@NotBlank @Email @Size(max=254) String email,
         @NotBlank @Pattern(regexp="[0-9]{8}") String code,
-        @NotBlank @Size(min=12,max=72) String password) {}
+        @NotBlank @Size(min=12,max=72) String password) {
+        @Override public String toString() { return "ResetRequest[REDACTED]"; }
+    }
 
     @PostMapping("/activation/request")
     public ResponseEntity<Void> requestActivation(@Valid @RequestBody EmailRequest request) {

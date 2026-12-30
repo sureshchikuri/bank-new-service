@@ -16,7 +16,9 @@ public class RegistrationController {
         this.registration = registration;
     }
     public record Request(@NotBlank @Email @Size(max=254) String email,
-                          @NotBlank @Size(min=12,max=72) String password) {}
+                          @NotBlank @Size(min=12,max=72) String password) {
+        @Override public String toString() { return "Request[REDACTED]"; }
+    }
     public record Result(String message) {}
 
     @PostMapping("/register")
