@@ -12,6 +12,9 @@ from urllib.request import Request, build_opener, ProxyHandler
 from urllib.error import URLError
 
 events = Queue()
+# HTTPServer dispatches requests serially. Fail the first attempt of each
+# critical outage notification before accepting any side effect.
+rejected = set()
 
 
 class Receiver(BaseHTTPRequestHandler):
@@ -20,8 +23,14 @@ class Receiver(BaseHTTPRequestHandler):
 
     def do_POST(self):
         payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        events.put((self.path, payload))
-        self.send_response(204)
+        phase = payload["status"]
+        outage = payload["alerts"][0]["labels"]["alertname"] == "BankReportingNone"
+        code = 204
+        if self.path == "/reporting-critical" and outage and phase not in rejected:
+            rejected.add(phase)
+            code = 503
+        events.put((self.path, payload, code))
+        self.send_response(code)
         self.end_headers()
 
 
@@ -57,12 +66,16 @@ def submit(resolved=False):
         assert response.status == 200
 
 
+identities = {}
+
+
 def receive(status):
     seen = Counter()
-    deadline = time.monotonic() + 25
+    failures = Counter()
+    deadline = time.monotonic() + 30
     while len(seen) < len(routes):
         try:
-            path, payload = events.get(timeout=max(0, deadline - time.monotonic()))
+            path, payload, code = events.get(timeout=max(0, deadline - time.monotonic()))
         except Empty:
             raise AssertionError(f"Missing {status} events: {set(routes) - set(seen)}") from None
         assert payload["status"] == status and len(payload["alerts"]) == 1
@@ -70,7 +83,15 @@ def receive(status):
         assert alert["status"] == status
         case = "OtherJob" if alert["labels"]["job"] == "other" else alert["labels"]["alertname"]
         assert path == "/" + routes[case] and payload["receiver"] == routes[case]
+        identity = (payload["groupKey"], alert["fingerprint"], alert["startsAt"])
+        assert all(identity) and identities.setdefault(case, identity) == identity
+        if code == 503:
+            assert case == "BankReportingNone" and not seen[case]
+            failures[case] += 1
+            continue
+        assert code == 204
         seen[case] += 1
+    assert failures == {"BankReportingNone": 1}, "Expected one transient receiver failure"
     assert all(count == 1 for count in seen.values())
 
 
@@ -88,9 +109,12 @@ with HTTPServer(("127.0.0.1", 18080), Receiver) as server:
     submit()
     receive("firing")
     submit()
-    time.sleep(3)
+    time.sleep(6)
     assert events.empty(), "Unexpected repeat notification"
     submit(resolved=True)
     receive("resolved")
+    time.sleep(6)
+    assert events.empty(), "Unexpected duplicate after resolution"
     server.shutdown()
+print("ALERT_RETRY_VERIFIED firing503=true resolved503=true stableIdentity=true acceptedOncePerPhase=true")
 print("ALERT_ROUTING_VERIFIED warning=true critical=true fallback=true repeatSuppressed=true resolved=true")
