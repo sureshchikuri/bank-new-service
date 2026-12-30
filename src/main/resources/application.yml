@@ -55,6 +55,9 @@ springdoc:
 
 # Opt-in operator redaction. No automatic deletion or legal-policy assumption.
 bank:
+  rate-limit:
+    store: ${BANK_API_QUOTA_STORE:local}
+    key: ${BANK_API_QUOTA_KEY:}
   reconciliation:
     alerts:
       email:
@@ -65,6 +68,8 @@ bank:
     scheduling:
       enabled: ${BANK_RECONCILIATION_SCHEDULING_ENABLED:false}
   operations:
+    latency-warning-ms: ${BANK_LATENCY_WARNING_MS:0}
+    pool-warning-percent: ${BANK_POOL_WARNING_PERCENT:100}
     enabled: ${BANK_OPERATIONS_ENABLED:false}
   monitoring:
     enabled: ${BANK_MONITORING_ENABLED:false}
