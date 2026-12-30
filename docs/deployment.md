@@ -38,3 +38,20 @@ Set BANK_SERVER_REPORTS_MINIMUM to the same nonnegative integer on each reportin
 With a positive minimum, each writer waits one local freshness interval after startup before checking the count once per reporting cycle. This adds a database count query per cycle, including cycles without new samples. Each observing process logs BANK_COVERAGE state=LOW on entering a shortfall and state=RESTORED on leaving it. Route events by environment and process. A database error is a reporting failure, never evidence of recovery.
 
 This measures reporting coverage. A stopped process can still count until its freshness window expires. During rolling deployments both old and new processes may count. A process reporting a performance fault still counts. Verify expected replicas, health probes and database availability independently. If all writers stop there is no writer left to emit the alert.
+
+### Independent reporting check
+
+Run `bash scripts/check-reporting.sh` on a monitoring host outside the application deployment. Use Bash and the MySQL 8.4 client. Schedule it only for environments with shared reports enabled. A 30-second cadence and a hard 12-second process deadline are starting points. Alert separately if the scheduler stops delivering results. The script performs one bounded read and exits. It does not schedule itself or send notifications.
+
+- Set BANK_PROBE_MYSQL_FILE to an absolute path to a restricted MySQL option file supplied by the secret manager. Use a dedicated OS identity with no other MySQL login paths. The client section needs host, user, password, database and ssl-ca for the primary database. TCP uses VERIFY_IDENTITY. BANK_PROBE_TRANSPORT=socket is only for a local Unix socket.
+- Give the dedicated database principal SELECT on only sampled_at and stale_after in operation_reports. Keep credentials outside the repository and command line.
+- Set BANK_SERVER_REPORTS_MINIMUM to a positive integer matching the deployment target. Zero or missing configuration returns UNKNOWN to avoid silently disabling an external check.
+
+| Exit | Result | Operator response |
+| --- | --- | --- |
+| 0 | OK | Recent reports meet the minimum. Continue independent HTTP and database checks. |
+| 1 | LOW | Check missing processes, rollout activity and reporting delays. |
+| 2 | NONE | No recent reports. Investigate a possible total outage or disabled writers. |
+| 3 | UNKNOWN | Verify configuration, database connectivity and privileges. Never treat a failed check as recovery. |
+
+Treat external timeouts and unexpected codes as UNKNOWN. Reports remain recent until their individual freshness windows end. Allow for startup and deployment overlap when setting alert policy. Test the alert route with disposable infrastructure before enabling paging. CI verifies all four outcomes, including the interval when both JVMs have stopped.
