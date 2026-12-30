@@ -55,3 +55,16 @@ Run `bash scripts/check-reporting.sh` on a monitoring host outside the applicati
 | 3 | UNKNOWN | Verify configuration, database connectivity and privileges. Never treat a failed check as recovery. |
 
 Treat external timeouts and unexpected codes as UNKNOWN. Reports remain recent until their individual freshness windows end. Allow for startup and deployment overlap when setting alert policy. Test the alert route with disposable infrastructure before enabling paging. CI verifies all four outcomes, including the interval when both JVMs have stopped.
+
+### Optional systemd timer and Prometheus textfile output
+
+The example in deploy/ runs independently of the banking application. Use a dedicated Linux monitoring host with systemd supporting LoadCredential, GNU coreutils, Bash and the MySQL client. The timer runs after five seconds and then every 30 seconds. A single service unit prevents overlapping runs. The publisher limits the probe to 12 seconds plus two seconds for forced termination. The service has a 20-second startup deadline.
+
+1. Create a dedicated unprivileged bank-probe user and group. Install scripts/check-reporting.sh and scripts/publish-reporting.sh together under /opt/bank-reporting as root-owned files readable by that user. Keep both files and the directory unwritable by the probe.
+2. Have the secret manager supply /etc/bank-reporting/mysql.cnf as a root-only client file. The unit uses systemd credentials to expose a private copy during execution. Use a CA path readable by the service outside home directories. Put only BANK_SERVER_REPORTS_MINIMUM with a positive value in /etc/bank-reporting/probe.env. Keep the file root-owned. The default transport is verified TCP.
+3. Install deploy/bank-reporting.service and deploy/bank-reporting.timer under /etc/systemd/system. Run `systemctl daemon-reload` and `systemctl start bank-reporting.service`. Check the journal and /var/lib/bank-reporting/bank-reporting.prom before enabling the timer with `systemctl enable --now bank-reporting.timer`.
+4. Configure the monitoring host's node exporter textfile collector to read /var/lib/bank-reporting. The file is atomically replaced and locally readable. It contains aggregate numeric counts, a status code and the Unix completion time. Keep the exporter on a restricted monitoring network. Use a separate monitoring system for the exporter itself.
+
+The publisher exits successfully when it writes a result, including a failed probe. Monitor bank_reporting_status using the exit-code table above. UNKNOWN removes the recent and minimum gauges. Alert on a missing series, failed exporter scrape or `time() - bank_reporting_checked_seconds > 90` even when the last recorded status is OK. A failed unit start or file write can leave the previous result in place. Route and test alerts outside the banking service.
+
+Disable the timer with `systemctl disable --now bank-reporting.timer` and stop the service before removing its metric file or retiring the target. CI validates the unit definitions and exercises the publisher with a simulated client, including timeout and recovery. It does not activate systemd or provision external monitoring.

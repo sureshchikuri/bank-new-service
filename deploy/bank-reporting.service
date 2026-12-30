@@ -1,0 +1,28 @@
+[Unit]
+Description=Measure banking report freshness independently of the API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=bank-probe
+Group=bank-probe
+StateDirectory=bank-reporting
+StateDirectoryMode=0755
+LoadCredential=mysql.cnf:/etc/bank-reporting/mysql.cnf
+Environment=BANK_PROBE_MYSQL_FILE=%d/mysql.cnf
+EnvironmentFile=/etc/bank-reporting/probe.env
+ExecStart=/bin/bash /opt/bank-reporting/publish-reporting.sh
+TimeoutStartSec=20s
+TimeoutStopSec=3s
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
