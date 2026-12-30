@@ -1,0 +1,41 @@
+groups:
+  - name: bank-reporting
+    interval: 30s
+    rules:
+      # Match the dedicated exporter job. Discard old states before evaluating coverage.
+      - record: bank:reporting_status:fresh
+        expr: |
+          (
+            (bank_reporting_status{job="bank-reporting"} == 0)
+            or (bank_reporting_status{job="bank-reporting"} == 1)
+            or (bank_reporting_status{job="bank-reporting"} == 2)
+          )
+          and on(job, instance) (up{job="bank-reporting"} == 1)
+          and on(job, instance) (time() - bank_reporting_checked_seconds{job="bank-reporting"} <= 90)
+          and on(job, instance) (time() - bank_reporting_checked_seconds{job="bank-reporting"} >= -15)
+
+      - alert: BankReportingLow
+        expr: bank:reporting_status:fresh == 1
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: Fewer banking processes reported than expected.
+
+      - alert: BankReportingNone
+        expr: bank:reporting_status:fresh == 2
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: No recent banking reports. Verify service health and database access.
+
+      - alert: BankReportingUnknown
+        expr: |
+          (up{job="bank-reporting"} unless on(job, instance) bank:reporting_status:fresh)
+          or absent(up{job="bank-reporting"})
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: Check the reporting timer, database probe and exporter scrape.
