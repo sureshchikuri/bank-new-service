@@ -70,6 +70,7 @@ bank:
   operations:
     reports:
       enabled: ${BANK_SERVER_REPORTS_ENABLED:false}
+      minimum: ${BANK_SERVER_REPORTS_MINIMUM:0}
     watch:
       enabled: ${BANK_PERFORMANCE_WATCH_ENABLED:false}
       delay-ms: ${BANK_PERFORMANCE_WATCH_DELAY_MS:30000}

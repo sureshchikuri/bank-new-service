@@ -30,3 +30,11 @@ The existing no-store administrator operations endpoint returns an optional flee
 - A shared read failure returns available=false when administrator authentication and the local metrics path are still functional. If the database is down, the operator check can also fail. Keep external monitoring independent of this database.
 - Each successful new write attempts to delete at most 100 rows older than 24 hours. Rows can remain longer if all writers stop. Backup copies follow the database retention policy.
 - CI checks a terminated process, its replacement and a second JVM against disposable MySQL. It verifies customer denial, agreement between both server views, stale reports, the result cap, expiry cleanup and the disabled mode.
+
+### Minimum reporting processes
+
+Set BANK_SERVER_REPORTS_MINIMUM to the same nonnegative integer on each reporting process. The default 0 disables low-count alerts. The admin snapshot counts all recent reports, including rows outside the newest 50. Each report expires according to its own freshness threshold. The panel shows a shortfall immediately on refresh, including during startup.
+
+With a positive minimum, each writer waits one local freshness interval after startup before checking the count once per reporting cycle. This adds a database count query per cycle, including cycles without new samples. Each observing process logs BANK_COVERAGE state=LOW on entering a shortfall and state=RESTORED on leaving it. Route events by environment and process. A database error is a reporting failure, never evidence of recovery.
+
+This measures reporting coverage. A stopped process can still count until its freshness window expires. During rolling deployments both old and new processes may count. A process reporting a performance fault still counts. Verify expected replicas, health probes and database availability independently. If all writers stop there is no writer left to emit the alert.

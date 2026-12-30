@@ -77,6 +77,13 @@ done
 if [[ "$ready" != true ]]; then echo "Restarted disposable backend failed readiness"; exit 1; fi
 python3 scripts/verify-restart-recovery.py verify "$work/restart.json"
 
+# Wait through the reporting grace period before starting the second process.
+for _ in $(seq 1 15); do
+  if grep -q 'BANK_COVERAGE state=LOW recent=1 minimum=2' "$work/backend-restarted.log"; then break; fi
+  sleep 1
+done
+grep -q 'BANK_COVERAGE state=LOW recent=1 minimum=2' "$work/backend-restarted.log"
+
 # Both JVMs share the same synthetic database and cryptographic configuration.
 # Bind the second only to loopback and never enable scheduled external delivery.
 BANK_DB_POOL_MAX=4 SERVER_PORT=8081 java -jar "${jars[0]}" > "$work/backend-second.log" 2>&1 &
@@ -89,6 +96,12 @@ for _ in $(seq 1 90); do
 done
 if [[ "$ready" != true ]]; then echo "Second disposable backend failed readiness"; exit 1; fi
 python3 scripts/verify-multi-instance.py
+for _ in $(seq 1 10); do
+  if grep -q 'BANK_COVERAGE state=RESTORED recent=2 minimum=2' "$work/backend-restarted.log"; then break; fi
+  sleep 1
+done
+grep -q 'BANK_COVERAGE state=RESTORED recent=2 minimum=2' "$work/backend-restarted.log"
+echo "REPORT_COVERAGE_VERIFIED low=1 restored=2 minimum=2"
 
 # Give the quota drill two fresh processes with a small, shared limit.
 for pid in "$backend_pid" "$second_backend_pid"; do
