@@ -214,3 +214,22 @@ for port, maximum in zip(ports, (8, 4)):
           f"httpP50Ms={values[47]:.2f} httpP95Ms={values[math.ceil(.95*len(values))-1]:.2f} "
           f"processMeanAcquireMs={stats['meanMs']:.3f} newTimeouts=0", flush=True)
 assert money() == start and counts() == before
+
+# Check both admin views after concurrent activity. Only the pre-crash process is stale.
+expected = {one["instanceId"], two["instanceId"]}
+for port in ports:
+    request("/admin/monitoring/operations", first, port=port, expected=403)
+    for _ in range(20):
+        fleet = request("/admin/monitoring/operations", admin, port=port)["fleet"]
+        assert fleet["available"] and not fleet["truncated"]
+        rows = fleet["instances"]
+        assert all(set(row) == {"instanceId", "ageSeconds", "stale", "transitions", "active"} for row in rows)
+        fresh = {row["instanceId"] for row in rows if not row["stale"]}
+        if fresh == expected and len(rows) == 3 and all(
+                "TRANSFER_LATENCY" in row["active"] for row in rows if not row["stale"]):
+            break
+        time.sleep(.5)
+    else:
+        raise AssertionError("Missing peer report or latency alert")
+assert counts() == before and money() == start
+print("SHARED_REPORTS_VERIFIED fresh=2 stale=1 customerDenied=true alertsVisible=true", flush=True)

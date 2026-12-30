@@ -22,15 +22,19 @@ public class OperationalMetricsController {
     private final JdbcTemplate jdbc;
     private final OperationsSampler sampler;
     private final Optional<PerformanceWatcher> watcher;
+    private final Optional<ServerReports> reports;
 
-    public OperationalMetricsController(JdbcTemplate jdbc, OperationsSampler sampler, Optional<PerformanceWatcher> watcher) {
+    public OperationalMetricsController(JdbcTemplate jdbc, OperationsSampler sampler, Optional<PerformanceWatcher> watcher,
+                                        Optional<ServerReports> reports) {
+        this.reports = reports;
         this.jdbc = jdbc;
         this.sampler = sampler;
         this.watcher = watcher;
     }
 
     public record Snapshot(Instant observedAt, List<HttpSummary> http, Pool pool, String instanceId,
-                           ApiQuotaMetrics.Snapshot limits, Acquisition acquisition, PerformanceWatcher.Status watch) {}
+                           ApiQuotaMetrics.Snapshot limits, Acquisition acquisition, PerformanceWatcher.Status watch,
+                           ServerReports.Fleet fleet) {}
 
     @GetMapping
     public ResponseEntity<Snapshot> snapshot(@AuthenticationPrincipal Jwt jwt) {
@@ -41,7 +45,8 @@ public class OperationalMetricsController {
             (rs,n)->rs.getLong(1),actor).isEmpty())throw new ResponseStatusException(HttpStatus.FORBIDDEN);
         var sample = sampler.read();
         var result = new Snapshot(Instant.now(), sample.http(), sample.pool(), sampler.instanceId(),
-            sample.limits(), sample.acquisition(), watcher.map(PerformanceWatcher::status).orElse(null));
+            sample.limits(), sample.acquisition(), watcher.map(PerformanceWatcher::status).orElse(null),
+            reports.map(ServerReports::read).orElse(null));
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(result);
     }
 }

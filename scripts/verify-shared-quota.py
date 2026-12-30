@@ -58,6 +58,7 @@ for port in (8080,8081):
     code,payload=call(port,"127.0.0.2","/admin/monitoring/operations",token=token)
     assert code==200
     snapshot=json.loads(payload)
+    assert snapshot.get("fleet") is None and snapshot["watch"] is not None
     limits=snapshot["limits"]
     assert limits["mode"]=="mysql" and limits["storeErrors"]==0
     assert limits["latencyWarningMs"]==750 and limits["poolWarningPercent"]==85

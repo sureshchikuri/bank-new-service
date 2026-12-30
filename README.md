@@ -39,3 +39,7 @@ See [rate limiting and operational thresholds](docs/rate-limiting.md) to opt in 
 ### Optional performance alerts
 
 The admin operations view includes Hikari acquisition timers and an opt-in background watcher for transfer latency, quota errors and database pressure. See the [deployment and release assessment](docs/deployment.md) for feature flags, privacy boundaries and CI pool comparison methodology.
+
+### Shared server reports
+
+Flyway V44 and the optional BANK_SERVER_REPORTS_ENABLED flag let administrators compare the latest alerts from multiple processes sharing MySQL. The local operations view remains available independently. See [deployment guidance](docs/deployment.md#shared-server-reports) for prerequisites, freshness, cleanup and failure handling.

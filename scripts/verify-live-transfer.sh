@@ -97,6 +97,8 @@ for pid in "$backend_pid" "$second_backend_pid"; do
 done
 backend_pid=""
 second_backend_pid=""
+# Confirm shared reporting can be disabled without disabling local metrics.
+export BANK_SERVER_REPORTS_ENABLED=false
 export BANK_API_QUOTA_STORE=mysql
 export BANK_API_QUOTA_KEY="$(openssl rand -base64 32)"
 export BANK_LATENCY_WARNING_MS=750

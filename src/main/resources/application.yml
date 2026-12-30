@@ -68,6 +68,8 @@ bank:
     scheduling:
       enabled: ${BANK_RECONCILIATION_SCHEDULING_ENABLED:false}
   operations:
+    reports:
+      enabled: ${BANK_SERVER_REPORTS_ENABLED:false}
     watch:
       enabled: ${BANK_PERFORMANCE_WATCH_ENABLED:false}
       delay-ms: ${BANK_PERFORMANCE_WATCH_DELAY_MS:30000}
