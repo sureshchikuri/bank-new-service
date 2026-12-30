@@ -84,6 +84,33 @@ for _ in $(seq 1 15); do
 done
 grep -q 'BANK_COVERAGE state=LOW recent=1 minimum=2' "$work/backend-restarted.log"
 
+# An independent client with only two columns of read access. The disposable
+# MySQL service uses its own local socket, never a plaintext network connection.
+probe_password=$(openssl rand -hex 24)
+docker exec -i "$MYSQL_CONTAINER" mysql -uroot -pci-root-only <<SQL
+CREATE USER 'report_probe'@'localhost' IDENTIFIED BY '$probe_password';
+GRANT SELECT (sampled_at, stale_after) ON bank_live_test.operation_reports TO 'report_probe'@'localhost';
+SQL
+docker exec -i "$MYSQL_CONTAINER" bash -c 'umask 077; cat > /tmp/report-probe.cnf' <<CONFIG
+[client]
+database=bank_live_test
+user=report_probe
+password=$probe_password
+CONFIG
+unset probe_password
+check_reporting() {
+  local result rc=0
+  result=$(timeout 12s docker exec -i -e BANK_PROBE_TRANSPORT=socket \
+    -e BANK_PROBE_MYSQL_FILE="${3:-/tmp/report-probe.cnf}" -e BANK_SERVER_REPORTS_MINIMUM=2 \
+    "$MYSQL_CONTAINER" bash -s < scripts/check-reporting.sh) || rc=$?
+  if [[ $rc != "$1" || $result != "$2" ]]; then
+    echo "Reporting probe mismatch (expected exit $1, received $rc)"
+    exit 1
+  fi
+}
+check_reporting 3 'BANK_REPORTING state=UNKNOWN' /tmp/nonexistent-probe.cnf
+check_reporting 1 'BANK_REPORTING state=LOW recent=1 minimum=2'
+
 # Both JVMs share the same synthetic database and cryptographic configuration.
 # Bind the second only to loopback and never enable scheduled external delivery.
 BANK_DB_POOL_MAX=4 SERVER_PORT=8081 java -jar "${jars[0]}" > "$work/backend-second.log" 2>&1 &
@@ -103,6 +130,8 @@ done
 grep -q 'BANK_COVERAGE state=RESTORED recent=2 minimum=2' "$work/backend-restarted.log"
 echo "REPORT_COVERAGE_VERIFIED low=1 restored=2 minimum=2"
 
+check_reporting 0 'BANK_REPORTING state=OK recent=2 minimum=2'
+
 # Give the quota drill two fresh processes with a small, shared limit.
 for pid in "$backend_pid" "$second_backend_pid"; do
   kill "$pid"
@@ -110,6 +139,13 @@ for pid in "$backend_pid" "$second_backend_pid"; do
 done
 backend_pid=""
 second_backend_pid=""
+# The CI sample expires at five seconds. No application process is running.
+sleep 6
+check_reporting 2 'BANK_REPORTING state=NONE recent=0 minimum=2'
+docker exec "$MYSQL_CONTAINER" rm /tmp/report-probe.cnf
+docker exec "$MYSQL_CONTAINER" mysql -uroot -pci-root-only -e "DROP USER 'report_probe'@'localhost'"
+echo "INDEPENDENT_REPORTING_VERIFIED missingConfig=unknown one=low two=ok allStopped=critical"
+
 # Confirm shared reporting can be disabled without disabling local metrics.
 export BANK_SERVER_REPORTS_ENABLED=false
 export BANK_API_QUOTA_STORE=mysql

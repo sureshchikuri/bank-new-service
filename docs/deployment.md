@@ -38,3 +38,33 @@ Set BANK_SERVER_REPORTS_MINIMUM to the same nonnegative integer on each reportin
 With a positive minimum, each writer waits one local freshness interval after startup before checking the count once per reporting cycle. This adds a database count query per cycle, including cycles without new samples. Each observing process logs BANK_COVERAGE state=LOW on entering a shortfall and state=RESTORED on leaving it. Route events by environment and process. A database error is a reporting failure, never evidence of recovery.
 
 This measures reporting coverage. A stopped process can still count until its freshness window expires. During rolling deployments both old and new processes may count. A process reporting a performance fault still counts. Verify expected replicas, health probes and database availability independently. If all writers stop there is no writer left to emit the alert.
+
+### Independent reporting check
+
+Run `bash scripts/check-reporting.sh` on a monitoring host outside the application deployment. Use Bash and the MySQL 8.4 client. Schedule it only for environments with shared reports enabled. A 30-second cadence and a hard 12-second process deadline are starting points. Alert separately if the scheduler stops delivering results. The script performs one bounded read and exits. It does not schedule itself or send notifications.
+
+- Set BANK_PROBE_MYSQL_FILE to an absolute path to a restricted MySQL option file supplied by the secret manager. Use a dedicated OS identity with no other MySQL login paths. The client section needs host, user, password, database and ssl-ca for the primary database. TCP uses VERIFY_IDENTITY. BANK_PROBE_TRANSPORT=socket is only for a local Unix socket.
+- Give the dedicated database principal SELECT on only sampled_at and stale_after in operation_reports. Keep credentials outside the repository and command line.
+- Set BANK_SERVER_REPORTS_MINIMUM to a positive integer matching the deployment target. Zero or missing configuration returns UNKNOWN to avoid silently disabling an external check.
+
+| Exit | Result | Operator response |
+| --- | --- | --- |
+| 0 | OK | Recent reports meet the minimum. Continue independent HTTP and database checks. |
+| 1 | LOW | Check missing processes, rollout activity and reporting delays. |
+| 2 | NONE | No recent reports. Investigate a possible total outage or disabled writers. |
+| 3 | UNKNOWN | Verify configuration, database connectivity and privileges. Never treat a failed check as recovery. |
+
+Treat external timeouts and unexpected codes as UNKNOWN. Reports remain recent until their individual freshness windows end. Allow for startup and deployment overlap when setting alert policy. Test the alert route with disposable infrastructure before enabling paging. CI verifies all four outcomes, including the interval when both JVMs have stopped.
+
+### Optional systemd timer and Prometheus textfile output
+
+The example in deploy/ runs independently of the banking application. Use a dedicated Linux monitoring host with systemd supporting LoadCredential, GNU coreutils, Bash and the MySQL client. The timer runs after five seconds and then every 30 seconds. A single service unit prevents overlapping runs. The publisher limits the probe to 12 seconds plus two seconds for forced termination. The service has a 20-second startup deadline.
+
+1. Create a dedicated unprivileged bank-probe user and group. Install scripts/check-reporting.sh and scripts/publish-reporting.sh together under /opt/bank-reporting as root-owned files readable by that user. Keep both files and the directory unwritable by the probe.
+2. Have the secret manager supply /etc/bank-reporting/mysql.cnf as a root-only client file. The unit uses systemd credentials to expose a private copy during execution. Use a CA path readable by the service outside home directories. Put only BANK_SERVER_REPORTS_MINIMUM with a positive value in /etc/bank-reporting/probe.env. Keep the file root-owned. The default transport is verified TCP.
+3. Install deploy/bank-reporting.service and deploy/bank-reporting.timer under /etc/systemd/system. Run `systemctl daemon-reload` and `systemctl start bank-reporting.service`. Check the journal and /var/lib/bank-reporting/bank-reporting.prom before enabling the timer with `systemctl enable --now bank-reporting.timer`.
+4. Configure the monitoring host's node exporter textfile collector to read /var/lib/bank-reporting. The file is atomically replaced and locally readable. It contains aggregate numeric counts, a status code and the Unix completion time. Keep the exporter on a restricted monitoring network. Use a separate monitoring system for the exporter itself.
+
+The publisher exits successfully when it writes a result, including a failed probe. Monitor bank_reporting_status using the exit-code table above. UNKNOWN removes the recent and minimum gauges. Alert on a missing series, failed exporter scrape or `time() - bank_reporting_checked_seconds > 90` even when the last recorded status is OK. A failed unit start or file write can leave the previous result in place. Route and test alerts outside the banking service.
+
+Disable the timer with `systemctl disable --now bank-reporting.timer` and stop the service before removing its metric file or retiring the target. CI validates the unit definitions and exercises the publisher with a simulated client, including timeout and recovery. It does not activate systemd or provision external monitoring.
