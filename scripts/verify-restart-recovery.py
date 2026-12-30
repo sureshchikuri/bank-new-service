@@ -2,6 +2,7 @@
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -73,8 +74,9 @@ if stage == "prepare":
     request(lookup, first, bodies["open"], keys["open"], 404)
     assert {r["key"] for r in request(recovery, first)} == {keys["settled"], keys["open"]}
     # The file contains synthetic identifiers only; no token or password.
+    original = request("/admin/monitoring/operations", admin)["instanceId"]
     with state_path.open("x") as stream:
-        json.dump({"keys": keys, "bodies": bodies, "receipt": receipt, "balances": balances()}, stream)
+        json.dump({"original": original, "keys": keys, "bodies": bodies, "receipt": receipt, "balances": balances()}, stream)
     state_path.chmod(0o600)
     print("RESTART_PREPARED settled=1 open=1 cancelled=1", flush=True)
 else:
@@ -84,6 +86,18 @@ else:
     # The fresh process has no previous HTTP counters; database state survives.
     snap = request("/admin/monitoring/operations", admin)
     assert all(r["requests"] == 0 for r in snap["http"])
+    assert snap["instanceId"] != state["original"]
+    for _ in range(24):
+        fleet = request("/admin/monitoring/operations", admin)["fleet"]
+        assert fleet["available"] and not fleet["truncated"]
+        reports = {row["instanceId"]: row for row in fleet["instances"]}
+        if (reports.get(state["original"], {}).get("stale") is True and
+                reports.get(snap["instanceId"], {}).get("stale") is False):
+            break
+        time.sleep(.5)
+    else:
+        raise AssertionError("Expected a stale prior process and a fresh replacement")
+    print("SERVER_RESTART_VERIFIED previousStale=true replacementFresh=true", flush=True)
     assert {r["key"] for r in request(recovery, first)} == {keys["settled"], keys["open"]}
     assert request(lookup, first, bodies["settled"], keys["settled"])["transactionId"] == receipt
     assert request(transfer, first, bodies["settled"], keys["settled"])["transactionId"] == receipt
