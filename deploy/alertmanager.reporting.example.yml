@@ -3,7 +3,7 @@ route:
   receiver: unmatched
   group_by: [alertname, job, instance, environment]
   group_wait: 1s
-  group_interval: 2s
+  group_interval: 5s
   repeat_interval: 1h
   routes:
     - receiver: reporting-critical

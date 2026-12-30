@@ -99,3 +99,9 @@ The drill checks firing, repeat suppression during a short interval and resolved
 **The example is for local tests only.** Its receivers use loopback and its grouping intervals are intentionally short. Preserve your existing default route. Merge the two child routes before broader matching rules, retain environment and instance grouping, choose operational intervals and configure approved authenticated HTTPS receivers using managed secrets. Keep resolved delivery enabled. Verify that unmatched alerts still reach the existing fallback. Restrict webhook payload access and never include customer data or credentials in alert labels or annotations.
 
 Before rollout, validate the merged configuration, test delivery with a non-production receiver, and confirm receipt and resolution with the responsible operator. To roll back, restore the previously validated routing configuration and confirm the existing receivers still work.
+
+### Temporary receiver failures
+
+The loopback receiver returns HTTP 503 on the first BankReportingNone delivery for each phase, firing and resolved. The test waits for a retry carrying the same group key, alert fingerprint and start time, then checks for one accepted delivery per phase within the observation window. The unrelated job and the other reporting conditions must still reach their intended receivers. These checks use synthetic alerts and do not verify any production destination.
+
+For an incident, compare the time of the last successful dashboard refresh with the independent probe timestamp. Check Alertmanager delivery attempts and the receiver's own acceptance records. A receiver can commit work before its acknowledgment is lost. Handle retries idempotently, distinguish firing from resolved updates, and allow a later occurrence of the same alert. Check the full alert set when processing grouped notifications. The isolated drill does not establish exactly-once delivery or test a prolonged receiver outage.
