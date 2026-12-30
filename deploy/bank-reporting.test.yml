@@ -1,0 +1,178 @@
+rule_files:
+  - bank-reporting.rules.yml
+evaluation_interval: 30s
+
+tests:
+  - name: Low coverage persists then recovers
+    interval: 30s
+    input_series:
+      - series: 'up{job="bank-reporting",instance="alpha"}'
+        values: '1+0x6'
+      - series: 'bank_reporting_status{job="bank-reporting",instance="alpha"}'
+        values: '1 1 1 0 0'
+      - series: 'bank_reporting_checked_seconds{job="bank-reporting",instance="alpha"}'
+        values: '0+30x6'
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: BankReportingLow
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: BankReportingLow
+        exp_alerts:
+          - exp_labels:
+              job: bank-reporting
+              instance: alpha
+              severity: warning
+            exp_annotations:
+              summary: Fewer banking processes reported than expected.
+      - eval_time: 90s
+        alertname: BankReportingLow
+        exp_alerts: []
+      - eval_time: 90s
+        alertname: BankReportingUnknown
+        exp_alerts: []
+
+  - name: Total loss and recovery alongside a healthy target
+    interval: 30s
+    input_series:
+      - series: 'up{job="bank-reporting",instance="alpha"}'
+        values: '1+0x6'
+      - series: 'bank_reporting_status{job="bank-reporting",instance="alpha"}'
+        values: '2 2 0 0'
+      - series: 'bank_reporting_checked_seconds{job="bank-reporting",instance="alpha"}'
+        values: '0+30x6'
+      - series: 'up{job="bank-reporting",instance="beta"}'
+        values: '1+0x6'
+      - series: 'bank_reporting_status{job="bank-reporting",instance="beta"}'
+        values: '0+0x6'
+      - series: 'bank_reporting_checked_seconds{job="bank-reporting",instance="beta"}'
+        values: '0+30x6'
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: BankReportingNone
+        exp_alerts:
+          - exp_labels:
+              job: bank-reporting
+              instance: alpha
+              severity: critical
+            exp_annotations:
+              summary: No recent banking reports. Verify service health and database access.
+      - eval_time: 1m
+        alertname: BankReportingNone
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: BankReportingUnknown
+        exp_alerts: []
+
+  - name: An old success expires after 90 seconds
+    interval: 30s
+    input_series:
+      - series: 'up{job="bank-reporting",instance="alpha"}'
+        values: '1+0x6'
+      - series: 'bank_reporting_status{job="bank-reporting",instance="alpha"}'
+        values: '0+0x6'
+      - series: 'bank_reporting_checked_seconds{job="bank-reporting",instance="alpha"}'
+        values: '0+0x6'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: BankReportingUnknown
+        exp_alerts: []
+      - eval_time: 150s
+        alertname: BankReportingUnknown
+        exp_alerts:
+          - exp_labels:
+              job: bank-reporting
+              instance: alpha
+              severity: critical
+            exp_annotations:
+              summary: Check the reporting timer, database probe and exporter scrape.
+
+  - name: Failed or incomplete checks cannot confirm an outage
+    interval: 30s
+    input_series:
+      - series: 'up{job="bank-reporting",instance="failed"}'
+        values: '1+0x6'
+      - series: 'bank_reporting_status{job="bank-reporting",instance="failed"}'
+        values: '3+0x6'
+      - series: 'bank_reporting_checked_seconds{job="bank-reporting",instance="failed"}'
+        values: '0+30x6'
+      - series: 'up{job="bank-reporting",instance="down"}'
+        values: '0+0x6'
+      - series: 'bank_reporting_status{job="bank-reporting",instance="down"}'
+        values: '2+0x6'
+      - series: 'bank_reporting_checked_seconds{job="bank-reporting",instance="down"}'
+        values: '0+30x6'
+      - series: 'up{job="bank-reporting",instance="missing"}'
+        values: '1+0x6'
+      - series: 'bank_reporting_checked_seconds{job="bank-reporting",instance="missing"}'
+        values: '0+30x6'
+      - series: 'up{job="bank-reporting",instance="clock"}'
+        values: '1+0x6'
+      - series: 'bank_reporting_status{job="bank-reporting",instance="clock"}'
+        values: '0+0x6'
+      - series: 'bank_reporting_checked_seconds{job="bank-reporting",instance="clock"}'
+        values: '100+30x6'
+      - series: 'up{job="bank-reporting",instance="untimed"}'
+        values: '1+0x6'
+      - series: 'bank_reporting_status{job="bank-reporting",instance="untimed"}'
+        values: '2+0x6'
+      - series: 'up{job="bank-reporting",instance="other"}'
+        values: '1+0x6'
+      - series: 'bank_reporting_status{job="bank-reporting",instance="other"}'
+        values: '0+0x6'
+      - series: 'bank_reporting_checked_seconds{job="bank-reporting",instance="other"}'
+        values: '0+30x6'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: BankReportingUnknown
+        exp_alerts:
+          - exp_labels:
+              job: bank-reporting
+              instance: failed
+              severity: critical
+            exp_annotations:
+              summary: Check the reporting timer, database probe and exporter scrape.
+          - exp_labels:
+              job: bank-reporting
+              instance: down
+              severity: critical
+            exp_annotations:
+              summary: Check the reporting timer, database probe and exporter scrape.
+          - exp_labels:
+              job: bank-reporting
+              instance: missing
+              severity: critical
+            exp_annotations:
+              summary: Check the reporting timer, database probe and exporter scrape.
+          - exp_labels:
+              job: bank-reporting
+              instance: clock
+              severity: critical
+            exp_annotations:
+              summary: Check the reporting timer, database probe and exporter scrape.
+          - exp_labels:
+              job: bank-reporting
+              instance: untimed
+              severity: critical
+            exp_annotations:
+              summary: Check the reporting timer, database probe and exporter scrape.
+      - eval_time: 1m
+        alertname: BankReportingNone
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: BankReportingLow
+        exp_alerts: []
+
+  - name: No exporter targets remain
+    interval: 30s
+    input_series: []
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: BankReportingUnknown
+        exp_alerts:
+          - exp_labels:
+              job: bank-reporting
+              severity: critical
+            exp_annotations:
+              summary: Check the reporting timer, database probe and exporter scrape.
+

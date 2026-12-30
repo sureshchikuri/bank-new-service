@@ -68,3 +68,17 @@ The example in deploy/ runs independently of the banking application. Use a dedi
 The publisher exits successfully when it writes a result, including a failed probe. Monitor bank_reporting_status using the exit-code table above. UNKNOWN removes the recent and minimum gauges. Alert on a missing series, failed exporter scrape or `time() - bank_reporting_checked_seconds > 90` even when the last recorded status is OK. A failed unit start or file write can leave the previous result in place. Route and test alerts outside the banking service.
 
 Disable the timer with `systemctl disable --now bank-reporting.timer` and stop the service before removing its metric file or retiring the target. CI validates the unit definitions and exercises the publisher with a simulated client, including timeout and recovery. It does not activate systemd or provision external monitoring.
+
+### Prometheus alert rules
+
+The optional deploy/bank-reporting.rules.yml file consumes the textfile gauges. Configure a dedicated scrape job named `bank-reporting` for the monitoring hosts with a scrape interval of 30 seconds or less. Keep one probe per job and instance pair, with stable environment-specific instance labels. Include the rules file in Prometheus rule_files and validate the configuration before reloading it. Load these rules only where reporting is expected.
+
+| Alert | Condition | Response |
+| --- | --- | --- |
+| BankReportingLow | A fresh check reports partial coverage for one minute | Compare reporting processes against the deployment and rollout plan. |
+| BankReportingNone | A fresh check reports zero recent processes for 30 seconds | Verify service health independently and check database connectivity. |
+| BankReportingUnknown | A failed scrape, missing or invalid data, unknown result or missing job persists for 30 seconds | Check the timer journal, credential loading, database access, exporter and target discovery. |
+
+The group evaluates every 30 seconds. A check more than 90 seconds old or more than 15 seconds in the future is unusable. If a coverage alert clears because the check stopped updating, investigate Unknown before concluding recovery. Total detection time includes report expiry, the timer, scraping, evaluation and the alert hold period.
+
+Monitor expected target inventory separately. Removing one target from discovery while others remain can remove its time series without triggering the job-wide absence check. Monitor Prometheus and the downstream notification service independently as well. Configure receivers and routing in the deployment environment, then run a controlled delivery and recovery drill. CI runs promtool against synthetic data without contacting receivers.
