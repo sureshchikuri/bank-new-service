@@ -82,3 +82,20 @@ The optional deploy/bank-reporting.rules.yml file consumes the textfile gauges. 
 The group evaluates every 30 seconds. A check more than 90 seconds old or more than 15 seconds in the future is unusable. If a coverage alert clears because the check stopped updating, investigate Unknown before concluding recovery. Total detection time includes report expiry, the timer, scraping, evaluation and the alert hold period.
 
 Monitor expected target inventory separately. Removing one target from discovery while others remain can remove its time series without triggering the job-wide absence check. Monitor Prometheus and the downstream notification service independently as well. Configure receivers and routing in the deployment environment, then run a controlled delivery and recovery drill. CI runs promtool against synthetic data without contacting receivers.
+
+### Alertmanager routing drill
+
+Run `bash scripts/verify-alert-routing.sh` from the repository root with Docker. The script checks the example configuration with amtool, then starts a disposable Alertmanager and a synthetic webhook receiver sharing an isolated loopback network. It publishes no host ports. Image pulls require registry access. Promtool tests evaluate the expressions separately. The webhook drill injects synthetic alerts using the names and severity labels in the rule file.
+
+| Condition | Example route | Verification |
+| --- | --- | --- |
+| BankReportingLow | reporting-warning | Partial coverage |
+| BankReportingNone | reporting-critical | Zero recent reports |
+| BankReportingUnknown | reporting-critical | Monitoring unavailable, including a missing instance label |
+| Same outage name from another job | unmatched | Preserve default routing |
+
+The drill checks firing, repeat suppression during a short interval and resolved notifications. An alert can resolve because monitoring became unavailable. Confirm fresh coverage and service health before closing an incident.
+
+**The example is for local tests only.** Its receivers use loopback and its grouping intervals are intentionally short. Preserve your existing default route. Merge the two child routes before broader matching rules, retain environment and instance grouping, choose operational intervals and configure approved authenticated HTTPS receivers using managed secrets. Keep resolved delivery enabled. Verify that unmatched alerts still reach the existing fallback. Restrict webhook payload access and never include customer data or credentials in alert labels or annotations.
+
+Before rollout, validate the merged configuration, test delivery with a non-production receiver, and confirm receipt and resolution with the responsible operator. To roll back, restore the previously validated routing configuration and confirm the existing receivers still work.

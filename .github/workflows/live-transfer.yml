@@ -19,6 +19,8 @@ jobs:
                 -v "$PWD/deploy:/rules:ro" -w /rules prom/prometheus:v3.5.0@sha256:63805ebb8d2b3920190daf1cb14a60871b16fd38bed42b857a3182bc621f4996)
           "${tool[@]}" check rules bank-reporting.rules.yml
           "${tool[@]}" test rules bank-reporting.test.yml
+      - name: Verify firing and resolved webhooks on isolated loopback
+        run: bash scripts/verify-alert-routing.sh
   live-transfer:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -65,7 +67,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: sureshchikuri/bank-frontend
-          ref: 3c9fd8e3f3f06cf7391fd3c11477e70ad63c9415
+          ref: c6242ed09b53add0695607958e7162714b5064ee
           path: bank-frontend
           persist-credentials: false
       - uses: actions/setup-java@v6
